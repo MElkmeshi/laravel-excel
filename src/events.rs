@@ -2,7 +2,7 @@
 //!
 //! An export or import receives them through [`WithEvents`](crate::concerns::WithEvents). To
 //! listen to every export and import, like `Writer::listen()` and `Sheet::listen()`, register a
-//! listener on the provider with [`ExcelServiceProvider::listen`](crate::ExcelServiceProvider::listen).
+//! listener on the provider with the `on_*` methods of [`ExcelServiceProvider`](crate::ExcelServiceProvider), such as [`on_before_export`](crate::ExcelServiceProvider::on_before_export).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
