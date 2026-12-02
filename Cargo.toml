@@ -1,0 +1,42 @@
+[package]
+name = "laravel-excel"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "Excel, CSV and ODS exports and imports for Laravel Rust: a port of Laravel Excel (maatwebsite/excel)."
+repository = "https://github.com/rivervo/laravel-excel"
+readme = "README.md"
+keywords = ["laravel", "excel", "xlsx", "csv", "spreadsheet"]
+categories = ["web-programming", "encoding", "database"]
+include = ["src/**", "Cargo.toml", "README.md", "LICENSE.md", "rustfmt.toml"]
+
+[features]
+## Enables Laravel's SQLite driver. Applications usually enable their driver on `laravel-rust`
+## themselves, so these features only matter when nothing else selects a driver.
+sqlite = ["laravel-rust/database-sqlite"]
+## Enables Laravel's PostgreSQL driver.
+postgres = ["laravel-rust/database-postgres"]
+## Enables Laravel's MySQL and MariaDB driver.
+mysql = ["laravel-rust/database-mysql"]
+
+[dependencies]
+laravel-rust = { version = "0.1.4", default-features = false, features = ["database"] }
+calamine = "0.39"
+csv = "1.4"
+encoding_rs = "0.8"
+futures-util = "0.3"
+indexmap = { version = "2", features = ["serde"] }
+inventory = "0.3"
+rust_xlsxwriter = "0.105"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+spreadsheet-ods = { version = "1.0", default-features = false, features = ["locale_en_US"] }
+thiserror = "2"
+
+[dev-dependencies]
+laravel-rust = { version = "0.1.4", default-features = false, features = ["database", "database-sqlite", "minijinja"] }
+
+[package.metadata.docs.rs]
+features = ["sqlite"]
