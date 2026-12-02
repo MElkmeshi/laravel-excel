@@ -17,10 +17,55 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn color(color: &str) -> String {
+/// A color as `#RRGGBB`, or `None` for anything but 6 or 8 hex digits, which PHP's
+/// `Color::validateColor()` refuses too.
+fn color(color: &str) -> Option<String> {
     let color = color.trim_start_matches('#');
+    if !matches!(color.len(), 6 | 8) || !color.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
     let color = if color.len() == 8 { &color[2..] } else { color };
-    format!("#{}", color.to_ascii_uppercase())
+    Some(format!("#{}", color.to_ascii_uppercase()))
+}
+
+/// `Html::cssEscape()`: anything but letters, digits, `_`, `-`, `.` and spaces as a CSS escape.
+fn css_escape(text: &str) -> String {
+    let mut out = String::new();
+    for character in text.chars() {
+        if character.is_alphanumeric() || matches!(character, '_' | '-' | '.' | ' ') {
+            out.push(character);
+        } else {
+            let _ = write!(out, "\\{:x} ", u32::from(character));
+        }
+    }
+    out
+}
+
+/// Whether a hyperlink may be written as a link: no scheme, or `http`, `https`, `file`, `ftp`,
+/// `mailto` or `s3`, as PHP's `Html::generateRow()` checks. Other links, such as `javascript:`,
+/// are written as text.
+fn is_safe_url(url: &str) -> bool {
+    let decoded = url
+        .replace("&quot;", "\"")
+        .replace("&#039;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    let trimmed = decoded.trim_start().to_lowercase();
+    let scheme: String = trimmed
+        .chars()
+        .take_while(|character| {
+            character.is_alphanumeric()
+                || *character == '_'
+                || character.is_whitespace()
+                || u32::from(*character) < 0x20
+        })
+        .collect();
+    if !trimmed[scheme.len()..].starts_with(':') || scheme.is_empty() {
+        return true;
+    }
+    ["http", "https", "file", "ftp", "mailto", "s3"].contains(&scheme.as_str())
 }
 
 /// The cell's style as CSS, as `Html::createCSSStyle()` builds it.
@@ -39,17 +84,17 @@ fn css(style: &Style, value: &Value) -> String {
         (false, true) => css.push_str("text-decoration:line-through; "),
         _ => {}
     }
-    if let Some(value) = &font.color {
-        let _ = write!(css, "color:{}; ", color(value));
+    if let Some(value) = font.color.as_deref().and_then(color) {
+        let _ = write!(css, "color:{value}; ");
     }
     if let Some(name) = &font.name {
-        let _ = write!(css, "font-family:'{}'; ", name.replace('\'', ""));
+        let _ = write!(css, "font-family:'{}'; ", css_escape(name));
     }
     if let Some(size) = font.size {
         let _ = write!(css, "font-size:{}pt; ", crate::value::format_float(size));
     }
-    if let Some(fill) = &style.fill {
-        let _ = write!(css, "background-color:{}; ", color(fill));
+    if let Some(fill) = style.fill.as_deref().and_then(color) {
+        let _ = write!(css, "background-color:{fill}; ");
     }
     let horizontal = match style.alignment.horizontal {
         Some(Horizontal::Left) => Some("left"),
@@ -154,7 +199,7 @@ fn sheet_html(sheet: &Worksheet, default_style: &Style, out: &mut String) -> Res
                         } else {
                             text
                         };
-                        format!("<span style=\"{css}\">{text}</span>")
+                        format!("<span style=\"{}\">{text}</span>", escape(&css))
                     })
                     .collect(),
                 None => {
@@ -169,7 +214,20 @@ fn sheet_html(sheet: &Worksheet, default_style: &Style, out: &mut String) -> Res
                     escape(&text).replace('\n', "<br />")
                 }
             };
-            if let Some(link) = sheet.hyperlink(coordinate) {
+            if let Some(link) = sheet.hyperlink(coordinate)
+                && !is_safe_url(&link.url)
+            {
+                content = escape(&link.url)
+                    .chars()
+                    .map(|character| {
+                        if u32::from(character) < 0x20 {
+                            format!("&#{};", u32::from(character))
+                        } else {
+                            character.to_string()
+                        }
+                    })
+                    .collect();
+            } else if let Some(link) = sheet.hyperlink(coordinate) {
                 let title = link
                     .tooltip
                     .as_deref()
@@ -226,7 +284,7 @@ fn sheet_html(sheet: &Worksheet, default_style: &Style, out: &mut String) -> Res
             }
             let css = css(&style, value);
             if !css.is_empty() {
-                let _ = write!(attributes, " style=\"{css}\"");
+                let _ = write!(attributes, " style=\"{}\"", escape(&css));
             }
             let _ = write!(out, "<td{attributes}>{content}</td>");
         }
@@ -275,4 +333,70 @@ pub(crate) fn pdf(_spreadsheet: &Spreadsheet) -> Result<Vec<u8>, ExcelError> {
         "PDF (enable the `pdf` feature of laravel-excel)".to_owned(),
         "writing",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coordinate::Coordinate;
+    use crate::spreadsheet::Hyperlink;
+
+    fn rendered(build: impl FnOnce(&mut crate::spreadsheet::Worksheet)) -> String {
+        let mut spreadsheet = Spreadsheet::new();
+        let index = spreadsheet.create_sheet(None);
+        build(spreadsheet.sheet_mut(index).unwrap());
+        html(&spreadsheet).unwrap()
+    }
+
+    #[test]
+    fn links_with_other_schemes_are_written_as_text_like_php() {
+        let html = rendered(|sheet| {
+            for (row, url) in [
+                "javascript:alert(1)",
+                " JavaScript :alert(1)",
+                "data:text/html,x",
+                "https://laravel.com",
+                "/relative",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let coordinate = Coordinate::new(1, u32::try_from(row).unwrap() + 1);
+                sheet.set_value_at(coordinate, Value::from("click"));
+                sheet.set_hyperlink(
+                    coordinate,
+                    Hyperlink {
+                        url: url.to_owned(),
+                        tooltip: None,
+                    },
+                );
+            }
+        });
+        assert!(
+            !html.contains("href=\"javascript")
+                && !html.contains("href=\" JavaScript")
+                && !html.contains("href=\"data:"),
+            "{html}"
+        );
+        assert!(html.contains("<td>javascript:alert(1)</td>"), "{html}");
+        assert!(html.contains("<a href=\"https://laravel.com\">click</a>"), "{html}");
+        assert!(html.contains("<a href=\"/relative\">click</a>"), "{html}");
+    }
+
+    #[test]
+    fn font_names_and_colors_stay_inside_the_style_attribute() {
+        let html = rendered(|sheet| {
+            let cell = sheet.cell_mut(Coordinate::new(1, 1));
+            cell.value = Value::from("x");
+            cell.style.font.name = Some("Arial\" onmouseover=\"alert(1)".to_owned());
+            cell.style.font.color = Some("red\" onclick=\"alert(1)".to_owned());
+            cell.style.fill = Some("FF00FF00".to_owned());
+        });
+        assert!(!html.contains("onmouseover=\"") && !html.contains("onclick"), "{html}");
+        assert!(
+            html.contains("font-family:'Arial\\22  onmouseover\\3d \\22 alert\\28 1\\29 '"),
+            "{html}"
+        );
+        assert!(html.contains("background-color:#00FF00"), "{html}");
+    }
 }

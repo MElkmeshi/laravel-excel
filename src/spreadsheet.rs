@@ -486,7 +486,7 @@ impl Worksheet {
         self.cell(coordinate).is_some()
     }
 
-    fn cell_mut(&mut self, coordinate: Coordinate) -> &mut Cell {
+    pub(crate) fn cell_mut(&mut self, coordinate: Coordinate) -> &mut Cell {
         self.cells
             .entry(coordinate.row)
             .or_default()
