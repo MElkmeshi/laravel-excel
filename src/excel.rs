@@ -32,19 +32,19 @@ pub enum Type {
     Ods,
     /// `Excel::XLS`: read only.
     Xls,
-    /// `Excel::SLK`: not supported.
+    /// `Excel::SLK`: read only, as in PhpSpreadsheet.
     Slk,
-    /// `Excel::XML`: not supported.
+    /// `Excel::XML` (SpreadsheetML 2003): read only, as in PhpSpreadsheet.
     Xml,
-    /// `Excel::GNUMERIC`: not supported.
+    /// `Excel::GNUMERIC`: read only, as in PhpSpreadsheet.
     Gnumeric,
-    /// `Excel::HTML`: not supported.
+    /// `Excel::HTML`: read and written.
     Html,
-    /// `Excel::MPDF`: not supported.
+    /// `Excel::MPDF`: written as PDF by laravel-pdf.
     Mpdf,
-    /// `Excel::DOMPDF`: not supported.
+    /// `Excel::DOMPDF`: written as PDF by laravel-pdf.
     Dompdf,
-    /// `Excel::TCPDF`: not supported.
+    /// `Excel::TCPDF`: written as PDF by laravel-pdf.
     Tcpdf,
 }
 
@@ -101,6 +101,19 @@ fn identify(bytes: &[u8]) -> Type {
     }
     if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
         return Type::Xls;
+    }
+    if bytes.starts_with(&[0x1F, 0x8B]) {
+        return Type::Gnumeric;
+    }
+    if bytes.starts_with(b"ID;") {
+        return Type::Slk;
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]).to_ascii_lowercase();
+    if head.contains("urn:schemas-microsoft-com:office:spreadsheet") {
+        return Type::Xml;
+    }
+    if head.trim_start().starts_with("<!doctype html") || head.contains("<html") || head.contains("<table") {
+        return Type::Html;
     }
     Type::Csv
 }

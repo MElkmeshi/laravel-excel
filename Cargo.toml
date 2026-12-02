@@ -19,6 +19,9 @@ sqlite = ["laravel-rust/database-sqlite"]
 postgres = ["laravel-rust/database-postgres"]
 ## Enables Laravel's MySQL and MariaDB driver.
 mysql = ["laravel-rust/database-mysql"]
+## Writes PDF (`Type::Dompdf`, `Mpdf`, `Tcpdf`) by rendering the HTML writer's output with
+## laravel-pdf, as Laravel Excel renders it with dompdf, mPDF or TCPDF.
+pdf = ["dep:laravel-pdf"]
 
 [dependencies]
 laravel-rust = { version = "0.1.4", default-features = false, features = ["database"] }
@@ -35,6 +38,9 @@ regex = "1"
 spreadsheet-ods = { version = "1.0", default-features = false, features = ["locale_en_US"] }
 thiserror = "2"
 quick-xml = "0.42"
+flate2 = "1"
+base64 = "0.22"
+laravel-pdf = { version = "0.2", optional = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]

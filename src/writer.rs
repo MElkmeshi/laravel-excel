@@ -39,6 +39,8 @@ pub(crate) fn write(
         Type::Xlsx => xlsx(spreadsheet),
         Type::Csv | Type::Tsv => Ok(self::csv(spreadsheet, csv)),
         Type::Ods => ods(spreadsheet),
+        Type::Html => Ok(crate::html_writer::html(spreadsheet)?.into_bytes()),
+        Type::Dompdf | Type::Mpdf | Type::Tcpdf => crate::html_writer::pdf(spreadsheet),
         other => Err(ExcelError::UnsupportedType(other.to_string(), "writing")),
     }
 }

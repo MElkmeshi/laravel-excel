@@ -494,3 +494,40 @@ async fn the_file_holds_collapsed_columns_links_comments_and_filters(_app: Appli
     );
     Ok(())
 }
+
+// ---------------------------------------------------------------------------------------------
+// Other writers and readers
+// ---------------------------------------------------------------------------------------------
+
+struct Plain;
+
+laravel_excel::import!(Plain:);
+
+#[laravel::test(app = common::create)]
+async fn html_is_written_and_other_formats_are_read(_app: Application) -> laravel::Result<()> {
+    let _disk = common::disk().await?;
+    let html = String::from_utf8(Excel::raw(&OutlineExport, Type::Html).await?)?;
+    assert!(
+        html.contains("<td style=\"font-weight:bold;\">Name</td>") || html.contains(">Name</td>"),
+        "{html}"
+    );
+    assert!(html.contains("<a href=\"https://laravel.com\""), "{html}");
+    assert!(
+        html.contains("<col style=\"display:none\">") || html.contains("<col>"),
+        "{html}"
+    );
+
+    laravel::storage::put("people.html", html.into_bytes()).await?;
+    let sheets = Excel::to_array(&Plain, "people.html").await?;
+    assert_eq!(sheets[0][1][0], Value::from("Patrick"));
+
+    laravel::storage::put(
+        "people.slk",
+        b"ID;PWXL\nC;Y1;X1;K\"Name\"\nC;Y2;X1;K\"Taylor\"\nC;X2;K3\nE\n".to_vec(),
+    )
+    .await?;
+    let sheets = Excel::to_array(&Plain, "people.slk").await?;
+    assert_eq!(sheets[0][1][0], Value::from("Taylor"));
+    assert_eq!(sheets[0][1][1], Value::Int(3));
+    Ok(())
+}

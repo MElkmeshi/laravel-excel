@@ -33,6 +33,15 @@ impl ReadSheet {
         }
     }
 
+    /// A sheet from values and formulas (without `=`), keyed by row and column.
+    pub(crate) fn from_parts(worksheet: Worksheet, formulas: HashMap<(u32, u32), String>) -> Self {
+        Self {
+            worksheet,
+            formulas,
+            images: Vec::new(),
+        }
+    }
+
     /// The sheet's name.
     pub fn name(&self) -> &str {
         self.worksheet.title()
@@ -120,6 +129,10 @@ pub(crate) fn read(bytes: &[u8], kind: Type, options: &ReadOptions<'_>) -> Resul
         Type::Xls => workbook::<Xls<_>>(bytes, options),
         Type::Ods => workbook::<Ods<_>>(bytes, options),
         Type::Csv | Type::Tsv => Ok(vec![csv(bytes, options, kind == Type::Tsv || options.tsv)?]),
+        Type::Slk => Ok(vec![crate::other_readers::slk(bytes)?]),
+        Type::Xml => crate::other_readers::spreadsheet_ml(bytes),
+        Type::Gnumeric => crate::other_readers::gnumeric(bytes),
+        Type::Html => Ok(vec![crate::other_readers::html(bytes)]),
         other => Err(ExcelError::UnsupportedType(other.to_string(), "reading")),
     }
 }
