@@ -10,6 +10,7 @@ use quick_xml::{Reader, XmlVersion};
 
 use crate::coordinate::Coordinate;
 use crate::spreadsheet::{Hyperlink, TextRun};
+use crate::style::{BorderStyle, Horizontal, Style, Vertical};
 
 /// An image read from a file: `Maatwebsite\Excel\ImageContent`.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,7 +71,11 @@ pub(crate) struct SheetExtras {
     pub rich_texts: Vec<(Coordinate, Vec<TextRun>)>,
     pub hyperlinks: Vec<(Coordinate, Hyperlink)>,
     pub images: Vec<ImageContent>,
-    pub number_formats: Vec<(Coordinate, String)>,
+    pub styles: Vec<(Coordinate, Style)>,
+    /// `(first column, last column, width, hidden)`.
+    pub columns: Vec<(u32, u32, Option<f64>, bool)>,
+    pub row_heights: Vec<(u32, f64)>,
+    pub merges: Vec<String>,
 }
 
 /// PhpSpreadsheet's built-in format codes, by `numFmtId`.
@@ -109,46 +114,218 @@ fn builtin_format(id: u32) -> Option<&'static str> {
     })
 }
 
-/// The format code of each cell style (`cellXfs`), by index.
-fn cell_formats(archive: &mut Archive, path: &str) -> Vec<String> {
-    let mut formats = Vec::new();
+fn border_style(name: &str) -> Option<BorderStyle> {
+    Some(match name {
+        "thin" => BorderStyle::Thin,
+        "medium" => BorderStyle::Medium,
+        "thick" => BorderStyle::Thick,
+        "dashed" => BorderStyle::Dashed,
+        "dotted" => BorderStyle::Dotted,
+        "double" => BorderStyle::Double,
+        "hair" => BorderStyle::Hair,
+        "mediumDashed" => BorderStyle::MediumDashed,
+        "dashDot" => BorderStyle::DashDot,
+        "mediumDashDot" => BorderStyle::MediumDashDot,
+        "dashDotDot" => BorderStyle::DashDotDot,
+        "mediumDashDotDot" => BorderStyle::MediumDashDotDot,
+        "slantDashDot" => BorderStyle::SlantDashDot,
+        _ => return None,
+    })
+}
+
+fn rgb_of(element: &BytesStart<'_>) -> Option<String> {
+    attr(element, "rgb").map(|rgb| if rgb.len() == 8 { rgb[2..].to_owned() } else { rgb })
+}
+
+/// The style of each cell style (`cellXfs`), by index: font, fill, borders, alignment and number
+/// format (`None` for `General`), as PhpSpreadsheet's reader loads them out of read-only mode.
+fn cell_styles(archive: &mut Archive, path: &str) -> Vec<Style> {
+    let mut styles = Vec::new();
     let Some(bytes) = entry(archive, path) else {
-        return formats;
+        return styles;
     };
     let mut custom: HashMap<u32, String> = HashMap::new();
+    let mut fonts: Vec<Style> = Vec::new();
+    let mut fills: Vec<Option<String>> = Vec::new();
+    let mut borders: Vec<crate::style::Borders> = Vec::new();
+    let mut section = "";
+    let mut border_side: Option<&'static str> = None;
+    let mut fill_solid = false;
     let mut reader = Reader::from_reader(bytes.as_slice());
     let mut buffer = Vec::new();
-    let mut in_xfs = false;
     loop {
-        match reader.read_event_into(&mut buffer) {
-            Ok(Event::Start(element)) | Ok(Event::Empty(element)) => match local_name(element.name().as_ref()) {
-                "numFmt" => {
-                    if let (Some(id), Some(code)) = (
-                        attr(&element, "numFmtId").and_then(|id| id.parse().ok()),
-                        attr(&element, "formatCode"),
-                    ) {
-                        custom.insert(id, code);
+        let event = reader.read_event_into(&mut buffer);
+        match event {
+            Ok(Event::Start(ref element)) | Ok(Event::Empty(ref element)) => {
+                let empty = matches!(event, Ok(Event::Empty(_)));
+                match local_name(element.name().as_ref()) {
+                    "numFmt" => {
+                        if let (Some(id), Some(code)) = (
+                            attr(element, "numFmtId").and_then(|id| id.parse().ok()),
+                            attr(element, "formatCode"),
+                        ) {
+                            custom.insert(id, code);
+                        }
                     }
+                    name @ ("fonts" | "fills" | "borders" | "cellXfs" | "cellStyleXfs" | "dxfs") if !empty => {
+                        section = match name {
+                            "fonts" => "fonts",
+                            "fills" => "fills",
+                            "borders" => "borders",
+                            "cellXfs" => "cellXfs",
+                            _ => "other",
+                        }
+                    }
+                    "font" if section == "fonts" => fonts.push(Style::new()),
+                    "fill" if section == "fills" => {
+                        fills.push(None);
+                        fill_solid = false;
+                    }
+                    "patternFill" if section == "fills" => {
+                        fill_solid = attr(element, "patternType").as_deref() == Some("solid")
+                    }
+                    "fgColor" if section == "fills" && fill_solid => {
+                        if let (Some(last), Some(rgb)) = (fills.last_mut(), rgb_of(element)) {
+                            *last = Some(rgb);
+                        }
+                    }
+                    "border" if section == "borders" => borders.push(crate::style::Borders::default()),
+                    side @ ("left" | "right" | "top" | "bottom") if section == "borders" => {
+                        border_side = Some(match side {
+                            "left" => "left",
+                            "right" => "right",
+                            "top" => "top",
+                            _ => "bottom",
+                        });
+                        if let (Some(last), Some(style)) = (
+                            borders.last_mut(),
+                            attr(element, "style").as_deref().and_then(border_style),
+                        ) {
+                            let border = Some(crate::style::Border { style, color: None });
+                            match side {
+                                "left" => last.left = border,
+                                "right" => last.right = border,
+                                "top" => last.top = border,
+                                _ => last.bottom = border,
+                            }
+                        }
+                        if empty {
+                            border_side = None;
+                        }
+                    }
+                    "color" if section == "borders" => {
+                        if let (Some(last), Some(side), Some(rgb)) = (borders.last_mut(), border_side, rgb_of(element))
+                        {
+                            let slot = match side {
+                                "left" => &mut last.left,
+                                "right" => &mut last.right,
+                                "top" => &mut last.top,
+                                _ => &mut last.bottom,
+                            };
+                            if let Some(border) = slot {
+                                border.color = Some(rgb);
+                            }
+                        }
+                    }
+                    name if section == "fonts" => {
+                        let Some(font) = fonts.last_mut() else { continue };
+                        let value = attr(element, "val");
+                        let on = value.as_deref().is_none_or(|value| value != "0" && value != "false");
+                        let current = std::mem::take(font);
+                        *font = match name {
+                            "b" if on => current.bold(),
+                            "i" if on => current.italic(),
+                            "u" if value.as_deref() != Some("none") => current.underline(),
+                            "strike" if on => current.strikethrough(),
+                            "sz" => match value.and_then(|value| value.parse().ok()) {
+                                Some(size) => current.font_size(size),
+                                None => current,
+                            },
+                            "name" => match value {
+                                Some(name) => current.font_name(name),
+                                None => current,
+                            },
+                            "color" => match rgb_of(element) {
+                                Some(rgb) => current.font_color(rgb),
+                                None => current,
+                            },
+                            _ => current,
+                        };
+                    }
+                    "xf" if section == "cellXfs" => {
+                        let index = |name: &str| attr(element, name).and_then(|id| id.parse::<usize>().ok());
+                        let mut style = index("fontId")
+                            .and_then(|id| fonts.get(id).cloned())
+                            .unwrap_or_default();
+                        // The default font isn't a style of the cell.
+                        if index("fontId") == Some(0) {
+                            style = Style::new();
+                        }
+                        if let Some(fill) = index("fillId").and_then(|id| fills.get(id).cloned().flatten()) {
+                            style = style.background(fill);
+                        }
+                        if let Some(borders) = index("borderId").and_then(|id| borders.get(id).cloned()) {
+                            style.borders = borders;
+                        }
+                        let id = index("numFmtId").unwrap_or(0) as u32;
+                        let code = custom
+                            .get(&id)
+                            .cloned()
+                            .or_else(|| builtin_format(id).map(str::to_owned));
+                        if let Some(code) = code.filter(|code| code != "General") {
+                            style = style.number_format(code);
+                        }
+                        styles.push(style);
+                    }
+                    "alignment" if section == "cellXfs" => {
+                        if let Some(style) = styles.last_mut() {
+                            let current = std::mem::take(style);
+                            let mut aligned = match attr(element, "horizontal").as_deref() {
+                                Some("left") => current.horizontal(Horizontal::Left),
+                                Some("right") => current.horizontal(Horizontal::Right),
+                                Some("center") => current.horizontal(Horizontal::Center),
+                                Some("centerContinuous") => current.horizontal(Horizontal::CenterContinuous),
+                                Some("justify") => current.horizontal(Horizontal::Justify),
+                                Some("fill") => current.horizontal(Horizontal::Fill),
+                                Some("distributed") => current.horizontal(Horizontal::Distributed),
+                                _ => current,
+                            };
+                            aligned = match attr(element, "vertical").as_deref() {
+                                Some("top") => aligned.vertical(Vertical::Top),
+                                Some("center") => aligned.vertical(Vertical::Center),
+                                Some("justify") => aligned.vertical(Vertical::Justify),
+                                Some("distributed") => aligned.vertical(Vertical::Distributed),
+                                Some("bottom") => aligned.vertical(Vertical::Bottom),
+                                _ => aligned,
+                            };
+                            if attr(element, "wrapText").as_deref() == Some("1") {
+                                aligned = aligned.wrap_text();
+                            }
+                            if let Some(indent) = attr(element, "indent").and_then(|indent| indent.parse().ok()) {
+                                aligned = aligned.indent(indent);
+                            }
+                            if let Some(rotation) =
+                                attr(element, "textRotation").and_then(|rotation| rotation.parse().ok())
+                            {
+                                aligned = aligned.text_rotation(rotation);
+                            }
+                            *style = aligned;
+                        }
+                    }
+                    _ => {}
                 }
-                "cellXfs" => in_xfs = true,
-                "xf" if in_xfs => {
-                    let id: u32 = attr(&element, "numFmtId").and_then(|id| id.parse().ok()).unwrap_or(0);
-                    let code = custom
-                        .get(&id)
-                        .cloned()
-                        .or_else(|| builtin_format(id).map(str::to_owned))
-                        .unwrap_or_else(|| "General".to_owned());
-                    formats.push(code);
-                }
+            }
+            Ok(Event::End(ref element)) => match local_name(element.name().as_ref()) {
+                "fonts" | "fills" | "borders" | "cellXfs" | "cellStyleXfs" | "dxfs" => section = "",
+                "left" | "right" | "top" | "bottom" => border_side = None,
                 _ => {}
             },
-            Ok(Event::End(element)) if local_name(element.name().as_ref()) == "cellXfs" => in_xfs = false,
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
         buffer.clear();
     }
-    formats
+    styles
 }
 
 type Archive = zip::ZipArchive<Cursor<Vec<u8>>>;
@@ -357,12 +534,7 @@ fn shared_strings(archive: &mut Archive, path: &str) -> Vec<Option<Vec<TextRun>>
     strings
 }
 
-fn sheet_extras(
-    archive: &mut Archive,
-    part: &str,
-    strings: &[Option<Vec<TextRun>>],
-    formats: &[String],
-) -> SheetExtras {
+fn sheet_extras(archive: &mut Archive, part: &str, strings: &[Option<Vec<TextRun>>], formats: &[Style]) -> SheetExtras {
     let mut extras = SheetExtras::default();
     let Some(bytes) = entry(archive, part) else {
         return extras;
@@ -376,17 +548,27 @@ fn sheet_extras(
     loop {
         match reader.read_event_into(&mut buffer) {
             Ok(Event::Start(element)) => match local_name(element.name().as_ref()) {
+                "row" => {
+                    if attr(&element, "customHeight").is_some_and(|custom| custom == "1" || custom == "true")
+                        && let (Some(row), Some(height)) = (
+                            attr(&element, "r").and_then(|row| row.parse::<u32>().ok()),
+                            attr(&element, "ht").and_then(|height| height.parse::<f64>().ok()),
+                        )
+                    {
+                        extras.row_heights.push((row, height));
+                    }
+                }
                 "c" => {
                     cell = attr(&element, "r")
                         .and_then(|r| Coordinate::parse(&r).ok())
                         .map(|coordinate| (coordinate, attr(&element, "t").unwrap_or_default()));
                     if let Some((coordinate, _)) = &cell
-                        && let Some(format) = attr(&element, "s")
+                        && let Some(style) = attr(&element, "s")
                             .and_then(|index| index.parse::<usize>().ok())
                             .and_then(|index| formats.get(index))
-                        && format != "General"
+                        && !style.is_empty()
                     {
-                        extras.number_formats.push((*coordinate, format.clone()));
+                        extras.styles.push((*coordinate, style.clone()));
                     }
                 }
                 "v" => in_value = true,
@@ -415,6 +597,34 @@ fn sheet_extras(
                 _ => {}
             },
             Ok(Event::Empty(element)) => match local_name(element.name().as_ref()) {
+                "c" => {
+                    if let Some(coordinate) = attr(&element, "r").and_then(|r| Coordinate::parse(&r).ok())
+                        && let Some(style) = attr(&element, "s")
+                            .and_then(|index| index.parse::<usize>().ok())
+                            .and_then(|index| formats.get(index))
+                        && !style.is_empty()
+                    {
+                        extras.styles.push((coordinate, style.clone()));
+                    }
+                }
+                "col" => {
+                    let number = |name: &str| attr(&element, name).and_then(|value| value.parse::<u32>().ok());
+                    if let (Some(min), Some(max)) = (number("min"), number("max")) {
+                        let width = attr(&element, "customWidth")
+                            .filter(|custom| custom == "1" || custom == "true")
+                            .and(attr(&element, "width"))
+                            .and_then(|width| width.parse().ok());
+                        let hidden = attr(&element, "hidden").is_some_and(|hidden| hidden == "1" || hidden == "true");
+                        if width.is_some() || hidden {
+                            extras.columns.push((min, max.min(min + 1000), width, hidden));
+                        }
+                    }
+                }
+                "mergeCell" => {
+                    if let Some(reference) = attr(&element, "ref") {
+                        extras.merges.push(reference);
+                    }
+                }
                 "hyperlink" => {
                     let Some(reference) = attr(&element, "ref") else {
                         continue;
@@ -553,7 +763,7 @@ pub(crate) fn read(bytes: &[u8]) -> HashMap<String, SheetExtras> {
         .find(|(_, kind, _)| kind.ends_with("/styles"))
         .map(|(target, _, _)| resolve(workbook, target))
         .unwrap_or_else(|| "xl/styles.xml".to_owned());
-    let formats = cell_formats(&mut archive, &styles);
+    let formats = cell_styles(&mut archive, &styles);
     let Some(bytes) = entry(&mut archive, workbook) else {
         return result;
     };

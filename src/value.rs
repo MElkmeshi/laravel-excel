@@ -384,6 +384,12 @@ pub const ERROR_CODES: [&str; 8] = [
 pub trait ValueBinder: Send + Sync {
     /// Returns the value to store in the cell at `cell`.
     fn bind_value(&self, cell: Coordinate, value: Value) -> Value;
+
+    /// Returns the value and the number format to give the cell, as a binder that sets the
+    /// cell's style does (`AdvancedValueBinder`). The format is `None` by default.
+    fn bind_value_with_format(&self, cell: Coordinate, value: Value) -> (Value, Option<String>) {
+        (self.bind_value(cell, value), None)
+    }
 }
 
 /// The default binder: `Maatwebsite\Excel\DefaultValueBinder`.
@@ -396,6 +402,152 @@ pub struct DefaultValueBinder;
 impl ValueBinder for DefaultValueBinder {
     fn bind_value(&self, _cell: Coordinate, value: Value) -> Value {
         bind_default(value)
+    }
+}
+
+/// PhpSpreadsheet's `AdvancedValueBinder`: on top of the default binder, `TRUE`/`FALSE` text
+/// becomes a boolean, `10%` a fraction with a percentage format, `$1,234.56` or `€ 5` a number with
+/// a currency format, `1/2` and `1 1/2` numbers with a fraction format, `14:30` and `14:30:15`
+/// times, and dates such as `2024-03-05` or `5 March 2024` date serials with a date format.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AdvancedValueBinder;
+
+impl ValueBinder for AdvancedValueBinder {
+    fn bind_value(&self, cell: Coordinate, value: Value) -> Value {
+        self.bind_value_with_format(cell, value).0
+    }
+
+    fn bind_value_with_format(&self, _cell: Coordinate, value: Value) -> (Value, Option<String>) {
+        let Value::String(text) = &value else {
+            return (bind_default(value), None);
+        };
+        let trimmed = text.trim();
+        if trimmed.eq_ignore_ascii_case("true") {
+            return (Value::Bool(true), None);
+        }
+        if trimmed.eq_ignore_ascii_case("false") {
+            return (Value::Bool(false), None);
+        }
+        // Percentages.
+        if let Some(number) = trimmed
+            .strip_suffix('%')
+            .and_then(|number| number.trim().replace(',', "").parse::<f64>().ok())
+        {
+            let decimals = trimmed
+                .trim_end_matches('%')
+                .split_once('.')
+                .map_or(0, |(_, fraction)| fraction.trim().len());
+            let format = if decimals == 0 {
+                "0%".to_owned()
+            } else {
+                format!("0.{}%", "0".repeat(decimals))
+            };
+            return (Value::Float(number / 100.0), Some(format));
+        }
+        // Currency: a symbol before or after a number with thousands separators.
+        for (symbol, format) in [
+            ("$", "\"$\"#,##0.00_-"),
+            ("€", "#,##0.00_-\"€\""),
+            ("£", "\"£\"#,##0.00_-"),
+            ("¥", "\"¥\"#,##0.00_-"),
+        ] {
+            let number = trimmed
+                .strip_prefix(symbol)
+                .or_else(|| trimmed.strip_suffix(symbol))
+                .map(|rest| rest.trim().replace(',', ""));
+            if let Some(number) = number.and_then(|number| number.parse::<f64>().ok()) {
+                return (Value::Float(number), Some(format.to_owned()));
+            }
+        }
+        // Fractions: `1/2` or `1 1/2`.
+        let (whole, fraction) = match trimmed.split_once(' ') {
+            Some((whole, fraction)) if whole.parse::<i64>().is_ok() => (whole.parse::<f64>().ok(), fraction),
+            _ => (None, trimmed),
+        };
+        if let Some((numerator, denominator)) = fraction.split_once('/')
+            && let (Ok(numerator), Ok(denominator)) =
+                (numerator.trim().parse::<f64>(), denominator.trim().parse::<f64>())
+            && denominator != 0.0
+            && !fraction.contains('-')
+        {
+            let whole = whole.unwrap_or(0.0);
+            let value = whole.abs() + numerator / denominator;
+            let value = if whole < 0.0 { -value } else { value };
+            let format = if denominator >= 10.0 { "# ??/??" } else { "# ?/?" };
+            return (Value::Float(value), Some(format.to_owned()));
+        }
+        // Times.
+        let parts: Vec<&str> = trimmed.split(':').collect();
+        if (2..=3).contains(&parts.len())
+            && parts
+                .iter()
+                .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+        {
+            let hours: f64 = parts[0].parse().unwrap_or(0.0);
+            let minutes: f64 = parts[1].parse().unwrap_or(0.0);
+            let seconds: f64 = parts.get(2).and_then(|part| part.parse().ok()).unwrap_or(0.0);
+            if minutes < 60.0 && seconds < 60.0 {
+                let serial = (hours * 3600.0 + minutes * 60.0 + seconds) / 86_400.0;
+                let format = if parts.len() == 3 { "h:mm:ss" } else { "h:mm" };
+                return (Value::Float(serial), Some(format.to_owned()));
+            }
+        }
+        // Dates.
+        if let Some((serial, format)) = advanced_date(trimmed) {
+            return (Value::Float(serial), Some(format.to_owned()));
+        }
+        (bind_default(value), None)
+    }
+}
+
+/// A date such as `2024-03-05`, `2024-03-05 14:30`, `5 March 2024` or `March 5, 2024`.
+fn advanced_date(text: &str) -> Option<(f64, &'static str)> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let (date_text, time_text) = match text.split_once([' ', 'T']) {
+        Some((date, time)) if date.contains('-') && time.contains(':') => (date, Some(time)),
+        _ => (text, None),
+    };
+    let date = if let Some((year, rest)) = date_text.split_once('-') {
+        let (month, day) = rest.split_once('-')?;
+        if year.len() != 4 {
+            return None;
+        }
+        Date::new(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?).ok()?
+    } else {
+        let words: Vec<String> = text
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        if words.len() != 3 {
+            return None;
+        }
+        let month_of = |word: &str| {
+            MONTHS
+                .iter()
+                .position(|month| word.starts_with(month))
+                .map(|index| index as i8 + 1)
+        };
+        let (day, month, year) = if let Some(month) = month_of(&words[1]) {
+            (words[0].parse().ok()?, month, words[2].parse().ok()?)
+        } else {
+            (words[1].parse().ok()?, month_of(&words[0])?, words[2].parse().ok()?)
+        };
+        Date::new(year, month, day).ok()?
+    };
+    match time_text {
+        Some(time) => {
+            let mut parts = time.split(':');
+            let hour: i8 = parts.next()?.parse().ok()?;
+            let minute: i8 = parts.next()?.parse().ok()?;
+            let second: i8 = parts.next().unwrap_or("0").parse().ok()?;
+            let time = Time::new(hour, minute, second, 0).ok()?;
+            Some((date_time_to_excel(date.to_datetime(time)), "yyyy-mm-dd h:mm"))
+        }
+        None if date_text.contains('-') => Some((date_time_to_excel(date.to_datetime(Time::midnight())), "yyyy-mm-dd")),
+        None => Some((date_time_to_excel(date.to_datetime(Time::midnight())), "d-mmm-yy")),
     }
 }
 
@@ -519,6 +671,20 @@ mod tests {
 
     fn bind(text: &str) -> Value {
         bind_default(Value::from(text))
+    }
+
+    #[test]
+    fn the_advanced_binder_reads_percentages_currency_fractions_times_and_dates() {
+        let bind = |text: &str| AdvancedValueBinder.bind_value_with_format(Coordinate::new(1, 1), Value::from(text));
+        assert_eq!(bind("TRUE"), (Value::Bool(true), None));
+        assert_eq!(bind("12.5%"), (Value::Float(0.125), Some("0.0%".into())));
+        assert_eq!(bind("$1,234.50").0, Value::Float(1234.5));
+        assert_eq!(bind("1 1/2"), (Value::Float(1.5), Some("# ?/?".into())));
+        assert_eq!(bind("14:30").0, Value::Float(14.5 / 24.0));
+        assert_eq!(bind("2024-03-05"), (Value::Float(45356.0), Some("yyyy-mm-dd".into())));
+        assert_eq!(bind("5 March 2024").0, Value::Float(45356.0));
+        assert_eq!(bind("0123"), (Value::from("0123"), None));
+        assert_eq!(bind("12"), (Value::Int(12), None));
     }
 
     #[test]

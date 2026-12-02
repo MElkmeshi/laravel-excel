@@ -206,6 +206,8 @@ pub enum ValueBinderKind {
     Default,
     /// PhpSpreadsheet's `StringValueBinder`.
     String,
+    /// PhpSpreadsheet's `AdvancedValueBinder`.
+    Advanced,
 }
 
 /// `excel.transactions`.

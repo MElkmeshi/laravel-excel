@@ -220,8 +220,9 @@ impl QueuedExportJob {
                     return Err(ExcelError::NoSheetsFound.into());
                 }
                 let mut spreadsheet = crate::export::open(export, &context)?;
-                for sheet in &sheets {
-                    let index = spreadsheet.create_sheet(None);
+                let has_template = export.__concerns().template.is_some();
+                for (position, sheet) in sheets.iter().enumerate() {
+                    let index = crate::export::sheet_for_export(&mut spreadsheet, position, has_template);
                     crate::export::open_sheet(&mut spreadsheet, index, *sheet, parent_binder, &context)?;
                 }
                 self.temporary.save(config, &spreadsheet).await

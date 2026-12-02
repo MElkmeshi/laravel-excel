@@ -903,3 +903,45 @@ async fn an_unknown_sheet_name_fails(_app: Application) -> laravel::Result<()> {
     );
     Ok(())
 }
+
+struct LabelledImport;
+
+impl ToModel for LabelledImport {
+    type Model = User;
+
+    fn model(&self, row: Row) -> impl IntoIterator<Item = impl IntoRow<User>> {
+        Some(row!(User {
+            name: row["name"].to_text(),
+            email: row["email"].to_text(),
+            password: "secret",
+        }))
+    }
+}
+
+impl WithHeadingRow for LabelledImport {}
+
+impl WithValidation for LabelledImport {
+    fn rules(&self) -> Rules {
+        Rules::new().field("email", [Rule::required(), Rule::email()])
+    }
+
+    fn custom_validation_attributes(&self) -> Vec<(String, String)> {
+        vec![("email".into(), "e-mail address".into())]
+    }
+}
+
+laravel_excel::import!(LabelledImport: ToModel, WithHeadingRow, WithValidation);
+
+#[laravel::test(app = common::create)]
+async fn custom_attributes_name_the_failures(_app: Application) -> laravel::Result<()> {
+    let _disk = common::disk().await?;
+    storage::put("users.csv", INVALID_USERS).await?;
+    let error = Excel::import(&LabelledImport, "users.csv").await.unwrap_err();
+    let exception = error
+        .downcast_ref::<ValidationException>()
+        .expect("a validation exception");
+    let failure = &exception.failures()[0];
+    assert_eq!(failure.attribute(), "e-mail address");
+    assert!(failure.errors()[0].contains("e-mail address"), "{:?}", failure.errors());
+    Ok(())
+}

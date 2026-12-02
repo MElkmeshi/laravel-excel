@@ -683,8 +683,11 @@ impl Column {
                 other => worksheet.set_value_at(coordinate, explicit(value, other)?),
             }
         } else {
-            let bound = context.binder.bind_value(coordinate, value);
+            let (bound, format) = context.binder.bind_value_with_format(coordinate, value);
             worksheet.set_value_at(coordinate, bound);
+            if let Some(format) = format {
+                worksheet.set_number_format(&coordinate.to_string(), &format)?;
+            }
         }
 
         if let Kind::Hyperlink { url, tooltip, .. } = &self.kind {

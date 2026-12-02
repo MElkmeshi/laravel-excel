@@ -205,6 +205,117 @@ pub struct TextRun {
     pub plain: bool,
 }
 
+/// A chart's type: PhpSpreadsheet's `DataSeries::TYPE_*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChartType {
+    /// `TYPE_AREACHART`.
+    Area,
+    /// `TYPE_BARCHART` with horizontal bars.
+    Bar,
+    /// `TYPE_BARCHART` with vertical bars (`DIRECTION_COL`).
+    Column,
+    /// `TYPE_DOUGHNUTCHART`.
+    Doughnut,
+    /// `TYPE_LINECHART`.
+    Line,
+    /// `TYPE_PIECHART`.
+    Pie,
+    /// `TYPE_RADARCHART`.
+    Radar,
+    /// `TYPE_SCATTERCHART`.
+    Scatter,
+    /// `TYPE_STOCKCHART`.
+    Stock,
+}
+
+/// One data series of a chart: `DataSeriesValues`. Ranges are such as `B2:B5` on the chart's
+/// sheet, or `'Other sheet'!B2:B5`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChartSeries {
+    /// The series' name: a cell such as `B1`, or text.
+    pub name: Option<String>,
+    /// The categories (the X axis labels).
+    pub categories: Option<String>,
+    /// The values.
+    pub values: String,
+}
+
+/// A chart placed over a range of cells: PhpSpreadsheet's `Chart`, for `WithCharts`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Chart {
+    /// The chart's name.
+    pub name: String,
+    /// The type.
+    pub kind: ChartType,
+    /// The title.
+    pub title: Option<String>,
+    /// The series.
+    pub series: Vec<ChartSeries>,
+    /// The X axis title.
+    pub x_axis_title: Option<String>,
+    /// The Y axis title.
+    pub y_axis_title: Option<String>,
+    /// The legend's position: `r`, `l`, `t`, `b` or `tr`, or `None` for no legend.
+    pub legend: Option<String>,
+    /// The cell of the top left corner: `setTopLeftPosition()`.
+    pub top_left: String,
+    /// The cell of the bottom right corner: `setBottomRightPosition()`.
+    pub bottom_right: String,
+}
+
+impl Chart {
+    /// A chart of `kind` with a legend on the right, at `H7:P20` until placed elsewhere.
+    pub fn new(name: impl Into<String>, kind: ChartType) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+            title: None,
+            series: Vec::new(),
+            x_axis_title: None,
+            y_axis_title: None,
+            legend: Some("r".to_owned()),
+            top_left: "H7".to_owned(),
+            bottom_right: "P20".to_owned(),
+        }
+    }
+
+    /// The title.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Adds a series.
+    pub fn series(mut self, name: Option<&str>, categories: Option<&str>, values: &str) -> Self {
+        self.series.push(ChartSeries {
+            name: name.map(str::to_owned),
+            categories: categories.map(str::to_owned),
+            values: values.to_owned(),
+        });
+        self
+    }
+
+    /// The axis titles.
+    pub fn axis_titles(mut self, x: Option<&str>, y: Option<&str>) -> Self {
+        self.x_axis_title = x.map(str::to_owned);
+        self.y_axis_title = y.map(str::to_owned);
+        self
+    }
+
+    /// The legend's position (`r`, `l`, `t`, `b`, `tr`), or `None` to hide it.
+    pub fn legend(mut self, position: Option<&str>) -> Self {
+        self.legend = position.map(str::to_owned);
+        self
+    }
+
+    /// The cells the chart covers: `setTopLeftPosition()` and `setBottomRightPosition()`.
+    pub fn position(mut self, top_left: impl Into<String>, bottom_right: impl Into<String>) -> Self {
+        self.top_left = top_left.into();
+        self.bottom_right = bottom_right.into();
+        self
+    }
+}
+
 /// The auto filter of one column: `getAutoFilter()->getColumn()`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ColumnFilter {
@@ -325,6 +436,8 @@ pub struct Worksheet {
     rich_texts: BTreeMap<String, Vec<TextRun>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     column_filters: BTreeMap<u32, ColumnFilter>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    charts: Vec<Chart>,
 }
 
 impl Worksheet {
@@ -719,6 +832,16 @@ impl Worksheet {
     /// The column auto filters, by column index.
     pub fn column_filters(&self) -> &BTreeMap<u32, ColumnFilter> {
         &self.column_filters
+    }
+
+    /// Adds a chart: `addChart()`.
+    pub fn add_chart(&mut self, chart: Chart) {
+        self.charts.push(chart);
+    }
+
+    /// The charts.
+    pub fn charts(&self) -> &[Chart] {
+        &self.charts
     }
 
     /// The images.

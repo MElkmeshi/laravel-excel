@@ -96,10 +96,23 @@ impl ReadSheet {
         for (coordinate, hyperlink) in extras.hyperlinks {
             self.worksheet.set_hyperlink(coordinate, hyperlink);
         }
-        for (coordinate, format) in extras.number_formats {
-            if self.worksheet.cell_exists(coordinate) {
-                let _ = self.worksheet.set_number_format(&coordinate.to_string(), &format);
+        for (coordinate, style) in extras.styles {
+            let _ = self.worksheet.apply_style(&coordinate.to_string(), &style);
+        }
+        for (first, last, width, hidden) in extras.columns {
+            for column in first..=last {
+                let letter = crate::coordinate::string_from_column_index(column);
+                if let Ok(dimension) = self.worksheet.column_dimension(&letter) {
+                    dimension.width = width;
+                    dimension.hidden = hidden;
+                }
             }
+        }
+        for (row, height) in extras.row_heights {
+            self.worksheet.set_row_height(row, height);
+        }
+        for range in extras.merges {
+            let _ = self.worksheet.merge_cells(&range);
         }
         self.images = extras.images;
     }
@@ -314,6 +327,46 @@ fn csv(bytes: &[u8], options: &ReadOptions<'_>, tsv: bool) -> Result<ReadSheet, 
         }
     }
     Ok(sheet)
+}
+
+/// Loads a workbook to write into, for `WithExportTemplate`: `IOFactory::load()` of the template,
+/// with its values, formulas, styles, column widths, row heights, merged cells, rich text, links
+/// and images.
+pub(crate) fn load_template(bytes: &[u8], kind: Type) -> Result<crate::spreadsheet::Spreadsheet, ExcelError> {
+    let options = ReadOptions {
+        csv: CsvImportSettings::default(),
+        ignore_empty: false,
+        binder: &crate::value::DefaultValueBinder,
+        tsv: kind == Type::Tsv,
+        style_information: true,
+    };
+    let mut spreadsheet = crate::spreadsheet::Spreadsheet::new();
+    for sheet in read(bytes, kind, &options)? {
+        let ReadSheet {
+            mut worksheet,
+            formulas,
+            images,
+        } = sheet;
+        for ((row, column), formula) in formulas {
+            worksheet.set_value_at(Coordinate::new(column, row), Value::Formula(formula));
+        }
+        for image in images {
+            let drawing = crate::spreadsheet::Drawing::new(image.filename.clone())
+                .coordinates(image.coordinates.clone())
+                .content(image.content.clone());
+            let drawing = match &image.description {
+                Some(description) => drawing.description(description.clone()),
+                None => drawing,
+            };
+            worksheet.add_drawing(drawing);
+        }
+        let index = spreadsheet.create_sheet(None);
+        let title = worksheet.title().to_owned();
+        let target = spreadsheet.sheet_mut(index).expect("the sheet exists");
+        *target = worksheet;
+        target.set_title(title);
+    }
+    Ok(spreadsheet)
 }
 
 #[cfg(test)]

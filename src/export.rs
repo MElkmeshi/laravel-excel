@@ -100,6 +100,8 @@ pub struct ExportConcerns<'a> {
     pub should_queue: Option<&'a (dyn ShouldQueue + Sync)>,
     pub should_batch: bool,
     pub mapping: bool,
+    pub template: Option<&'a (dyn crate::concerns::WithExportTemplate + Sync)>,
+    pub charts: Option<&'a (dyn crate::concerns::WithCharts + Sync)>,
     pub columns: Option<&'a (dyn crate::concerns::WithColumns + Sync)>,
 }
 
@@ -122,6 +124,7 @@ impl ExportContext {
         match self.config.value_binder {
             ValueBinderKind::Default => &DefaultValueBinder,
             ValueBinderKind::String => &StringValueBinder,
+            ValueBinderKind::Advanced => &crate::value::AdvancedValueBinder,
         }
     }
 }
@@ -226,8 +229,11 @@ pub(crate) fn append(
                 continue;
             }
             let coordinate = Coordinate::new(start.column + column_offset as u32, row_number);
-            let value = binder.bind_value(coordinate, value);
+            let (value, format) = binder.bind_value_with_format(coordinate, value);
             worksheet.set_value_at(coordinate, value);
+            if let Some(format) = format {
+                let _ = worksheet.set_number_format(&coordinate.to_string(), &format);
+            }
         }
     }
 }
@@ -237,29 +243,53 @@ pub(crate) async fn build(export: &dyn Export, context: &ExportContext) -> larav
     let mut spreadsheet = open(export, context)?;
     let concerns = export.__concerns();
     let parent_binder = concerns.value_binder;
+    let has_template = concerns.template.is_some();
     match concerns.multiple_sheets {
         Some(multiple) => {
             let sheets = multiple.sheets().exports();
             drop(concerns);
-            for sheet in &sheets {
-                let index = spreadsheet.create_sheet(None);
+            for (position, sheet) in sheets.iter().enumerate() {
+                let index = sheet_for_export(&mut spreadsheet, position, has_template);
                 export_sheet(&mut spreadsheet, index, sheet.as_ref(), parent_binder, context, None).await?;
             }
         }
         None => {
             drop(concerns);
-            let index = spreadsheet.create_sheet(None);
+            let index = sheet_for_export(&mut spreadsheet, 0, has_template);
             export_sheet(&mut spreadsheet, index, export, parent_binder, context, None).await?;
         }
     }
     Ok(spreadsheet)
 }
 
+/// `Writer::getSheetForExport()`: the template's sheet at `position`, or a new sheet.
+pub(crate) fn sheet_for_export(spreadsheet: &mut Spreadsheet, position: usize, has_template: bool) -> usize {
+    if has_template && position < spreadsheet.sheet_count() {
+        position
+    } else {
+        spreadsheet.create_sheet(None)
+    }
+}
+
 /// Creates the workbook with its properties and default style, and raises `BeforeExport`:
 /// `Writer::open()`.
 pub(crate) fn open(export: &dyn Export, context: &ExportContext) -> laravel::Result<Spreadsheet> {
     let concerns = export.__concerns();
-    let mut spreadsheet = Spreadsheet::new();
+    let mut spreadsheet = match concerns.template {
+        Some(template) => {
+            let path = std::path::PathBuf::from(template.export_template());
+            let path = if path.is_absolute() {
+                path
+            } else {
+                laravel::config().app.base_path.join(path)
+            };
+            let bytes = std::fs::read(&path)?;
+            let name = path.to_string_lossy().into_owned();
+            let kind = crate::excel::detect_strict(&name, None, &context.config)?;
+            crate::reader::load_template(&bytes, kind)?
+        }
+        None => Spreadsheet::new(),
+    };
 
     let mut properties = context.config.exports.properties.clone();
     if let Some(with_properties) = concerns.properties {
@@ -489,6 +519,12 @@ pub(crate) fn close_sheet(
 
     if let Some((columns, heading_row)) = sheet_columns(&concerns)? {
         columns.after_writing(worksheet, heading_row)?;
+    }
+
+    if let Some(charts) = concerns.charts {
+        for chart in charts.charts() {
+            worksheet.add_chart(chart);
+        }
     }
 
     if let Some(drawings) = concerns.drawings {

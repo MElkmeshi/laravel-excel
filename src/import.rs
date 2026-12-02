@@ -124,6 +124,7 @@ impl ImportConcerns<'_> {
             (Some(binder), _) => binder,
             (None, ValueBinderKind::Default) => &DefaultValueBinder,
             (None, ValueBinderKind::String) => &StringValueBinder,
+            (None, ValueBinderKind::Advanced) => &crate::value::AdvancedValueBinder,
         }
     }
 }
@@ -438,7 +439,10 @@ async fn validate(rows: &[(u32, Row)], concerns: &ImportConcerns<'_>) -> laravel
     let Some(validation) = concerns.validation else {
         return Ok(Vec::new());
     };
-    let rules = validation.rules();
+    let attributes = validation.custom_validation_attributes();
+    let rules = attributes.iter().fold(validation.rules(), |rules, (name, label)| {
+        rules.label(name.trim_start_matches("*."), label)
+    });
     let mut failures = Vec::new();
     for (number, row) in rows {
         match rules.validate(&row.to_json()).await {
@@ -446,6 +450,10 @@ async fn validate(rows: &[(u32, Row)], concerns: &ImportConcerns<'_>) -> laravel
             Err(ValidationError::Invalid(invalid)) => {
                 for (attribute, messages) in invalid.errors() {
                     let attribute = attribute.strip_prefix("*.").unwrap_or(attribute);
+                    let attribute = attributes
+                        .iter()
+                        .find(|(name, _)| name.trim_start_matches("*.") == attribute)
+                        .map_or(attribute, |(_, label)| label.as_str());
                     failures.push(Failure::new(*number, attribute, messages.clone(), row.clone()));
                 }
             }

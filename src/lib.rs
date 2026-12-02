@@ -43,9 +43,12 @@ pub use provider::{Errors, ExcelServiceProvider, Failures, HeadingRowImport};
 pub use queue::{QueuedExportJob, QueuedImportJob};
 pub use row::{IntoRows, Key, Row};
 pub use sheets::{SheetKey, Sheets};
-pub use spreadsheet::{Comment, Drawing, Hyperlink, Spreadsheet, TextRun, Worksheet};
+pub use spreadsheet::{Chart, ChartSeries, ChartType, Comment, Drawing, Hyperlink, Spreadsheet, TextRun, Worksheet};
 pub use style::{Style, number_format};
-pub use value::{DefaultValueBinder, StringValueBinder, Value, ValueBinder, date_time_to_excel, excel_to_date_time};
+pub use value::{
+    AdvancedValueBinder, DefaultValueBinder, StringValueBinder, Value, ValueBinder, date_time_to_excel,
+    excel_to_date_time,
+};
 pub use xlsx_extras::ImageContent;
 
 /// What the macros expand to. Not part of the public API.
@@ -162,6 +165,12 @@ macro_rules! __export_concern {
     };
     ($s:tt, $c:ident, WithColumns) => {
         $c.columns = Some($s);
+    };
+    ($s:tt, $c:ident, WithCharts) => {
+        $c.charts = Some($s);
+    };
+    ($s:tt, $c:ident, WithExportTemplate) => {
+        $c.template = Some($s);
     };
     ($s:tt, $c:ident, WithColumnFormatting) => {
         $c.column_formatting = Some($s);

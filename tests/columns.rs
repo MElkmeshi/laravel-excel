@@ -531,3 +531,112 @@ async fn html_is_written_and_other_formats_are_read(_app: Application) -> larave
     assert_eq!(sheets[0][1][1], Value::Int(3));
     Ok(())
 }
+
+struct ChartExport;
+
+impl FromArray for ChartExport {
+    type Row = (&'static str, i64);
+
+    fn array(&self) -> Vec<(&'static str, i64)> {
+        vec![("Q1", 10), ("Q2", 20), ("Q3", 15)]
+    }
+}
+
+impl WithCharts for ChartExport {
+    fn charts(&self) -> Vec<laravel_excel::Chart> {
+        vec![
+            laravel_excel::Chart::new("sales", laravel_excel::ChartType::Column)
+                .title("Sales")
+                .series(Some("Sales"), Some("A1:A3"), "B1:B3")
+                .axis_titles(Some("Quarter"), Some("Amount"))
+                .position("D2", "K15"),
+        ]
+    }
+}
+
+laravel_excel::export!(ChartExport: FromArray, WithCharts);
+
+#[laravel::test(app = common::create)]
+async fn charts_are_written(_app: Application) -> laravel::Result<()> {
+    let bytes = Excel::raw(&ChartExport, Type::Xlsx).await?;
+    let chart = part(&bytes, "xl/charts/chart1.xml");
+    assert!(chart.contains("<c:barChart>") && chart.contains("$B$1:$B$3"), "{chart}");
+    assert!(chart.contains("Sales") && chart.contains("Quarter"), "{chart}");
+    Ok(())
+}
+
+// A template made by an export with styles, then filled by another export.
+struct TemplateSource;
+
+impl FromArray for TemplateSource {
+    type Row = [&'static str; 2];
+
+    fn array(&self) -> Vec<[&'static str; 2]> {
+        vec![["Invoice", ""], ["Item", "Amount"]]
+    }
+}
+
+impl WithStyles for TemplateSource {
+    fn styles(&self, _sheet: &mut laravel_excel::Worksheet) -> Vec<(String, Style)> {
+        vec![("A1".into(), Style::new().bold().font_size(16.0).background("FFFF00"))]
+    }
+}
+
+impl WithColumnWidths for TemplateSource {
+    fn column_widths(&self) -> Vec<(&str, f64)> {
+        vec![("A", 40.0)]
+    }
+}
+
+laravel_excel::export!(TemplateSource: FromArray, WithStyles, WithColumnWidths);
+
+struct FromTemplate {
+    path: String,
+}
+
+impl FromArray for FromTemplate {
+    type Row = (&'static str, i64);
+
+    fn array(&self) -> Vec<(&'static str, i64)> {
+        vec![("Hosting", 12)]
+    }
+}
+
+impl WithExportTemplate for FromTemplate {
+    fn export_template(&self) -> String {
+        self.path.clone()
+    }
+}
+
+impl WithEvents for FromTemplate {
+    fn after_sheet(&self, event: &mut AfterSheet<'_>) -> laravel::Result<()> {
+        let sheet = &*event.sheet;
+        assert_eq!(sheet.get("A1")?, &Value::from("Invoice"));
+        assert_eq!(sheet.get("A3")?, &Value::from("Hosting"));
+        assert_eq!(sheet.get("B3")?, &Value::Int(12));
+        let style = sheet.effective_style(Coordinate::new(1, 1));
+        assert_eq!(style.font.bold, Some(true));
+        assert_eq!(style.font.size, Some(16.0));
+        assert_eq!(style.fill.as_deref(), Some("FFFF00"));
+        // Excel stores the width with its padding: 40.7109375 for 40.
+        let width = sheet.column_dimensions()[&1].width.unwrap_or_default();
+        assert!((40.0..41.0).contains(&width), "{width}");
+        Ok(())
+    }
+}
+
+laravel_excel::export!(FromTemplate: FromArray, WithExportTemplate, WithEvents);
+
+#[laravel::test(app = common::create)]
+async fn exports_fill_a_template(_app: Application) -> laravel::Result<()> {
+    let bytes = Excel::raw(&TemplateSource, Type::Xlsx).await?;
+    let path = std::env::temp_dir().join(format!("excel-template-{}.xlsx", std::process::id()));
+    std::fs::write(&path, bytes)?;
+    let export = FromTemplate {
+        path: path.to_string_lossy().into_owned(),
+    };
+    let result = Excel::raw(&export, Type::Xlsx).await;
+    let _ = std::fs::remove_file(&path);
+    assert!(!result?.is_empty());
+    Ok(())
+}

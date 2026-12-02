@@ -163,6 +163,21 @@ pub trait WithMultipleSheets {
     fn sheets(&self) -> Sheets;
 }
 
+/// `WithExportTemplate`: the export is written into a copy of this workbook, sheet by sheet: the
+/// first sheet export into the template's first sheet, and so on, with new sheets after the
+/// template's. Rows go below what the sheet holds. A relative path is under the application's
+/// base path.
+pub trait WithExportTemplate {
+    /// The template's path, such as `resources/templates/invoice.xlsx`.
+    fn export_template(&self) -> String;
+}
+
+/// `WithCharts`: charts added to the sheet after its rows (XLSX).
+pub trait WithCharts {
+    /// The charts.
+    fn charts(&self) -> Vec<crate::spreadsheet::Chart>;
+}
+
 /// `WithConditionalSheets`: the sheets are the selected ones of [`conditional_sheets`]: the
 /// trait's `onlySheets()` and `conditionalSheets()`. Keep the selection in a field and return it
 /// from [`selected_sheets`]; declare `WithConditionalSheets` in `export!`/`import!` instead of
@@ -549,6 +564,12 @@ pub trait WithValidation {
     /// Prepares a row before it's validated: `prepareForValidation($data, $index)`.
     fn prepare_for_validation(&self, row: Row) -> Row {
         row
+    }
+
+    /// Names for the attributes in messages, such as `("email", "e-mail address")`:
+    /// `customValidationAttributes()`. Failures carry the name instead of the attribute.
+    fn custom_validation_attributes(&self) -> Vec<(String, String)> {
+        Vec::new()
     }
 }
 

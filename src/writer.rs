@@ -599,6 +599,12 @@ fn write_xlsx_sheet(worksheet: &mut XlsxWorksheet, sheet: &Worksheet, default_st
             }
         }
     }
+    for chart in sheet.charts() {
+        let (row, column, _, _) = chart_box(sheet, chart)?;
+        worksheet
+            .insert_chart(row, column, &xlsx_chart(sheet, chart))
+            .map_err(write_error)?;
+    }
     for drawing in sheet.drawings() {
         let mut image = match &drawing.content {
             Some(content) => Image::new_from_buffer(content).map_err(write_error)?,
@@ -626,6 +632,111 @@ fn write_xlsx_sheet(worksheet: &mut XlsxWorksheet, sheet: &Worksheet, default_st
             .map_err(write_error)?;
     }
     Ok(())
+}
+
+/// A range on the chart's sheet, such as `B2:B5`, as `'Sheet'!$B$2:$B$5`.
+fn chart_range(sheet: &Worksheet, range: &str) -> String {
+    if range.contains('!') {
+        return range.to_owned();
+    }
+    let absolute: String = range
+        .split(':')
+        .map(|part| match Coordinate::parse(part) {
+            Ok(coordinate) => format!("${}${}", coordinate.column_letter(), coordinate.row),
+            Err(_) => part.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(":");
+    format!("'{}'!{absolute}", sheet.title().replace('\'', "''"))
+}
+
+/// The chart's top left cell, and its size in pixels from the cells it covers.
+fn chart_box(sheet: &Worksheet, chart: &crate::spreadsheet::Chart) -> Result<(u32, u16, u32, u32), ExcelError> {
+    let start = Coordinate::parse(&chart.top_left)?;
+    let end = Coordinate::parse(&chart.bottom_right)?;
+    let width: f64 = (start.column..end.column.max(start.column + 1))
+        .map(|column| {
+            sheet
+                .column_dimensions()
+                .get(&column)
+                .and_then(|dimension| dimension.width)
+                .map_or(64.0, |width| (width * 7.0 + 5.0).round())
+        })
+        .sum();
+    let height: f64 = (start.row..end.row.max(start.row + 1))
+        .map(|row| {
+            sheet
+                .row_heights()
+                .get(&row)
+                .map_or(20.0, |points| (points * 4.0 / 3.0).round())
+        })
+        .sum();
+    let (row, column) = zero(start);
+    Ok((row, column, width as u32, height as u32))
+}
+
+fn xlsx_chart(sheet: &Worksheet, chart: &crate::spreadsheet::Chart) -> rust_xlsxwriter::Chart {
+    use crate::spreadsheet::ChartType;
+    use rust_xlsxwriter::{Chart as XlsxChart, ChartLegendPosition};
+
+    let mut xlsx = match chart.kind {
+        ChartType::Area => XlsxChart::new_area(),
+        ChartType::Bar => XlsxChart::new_bar(),
+        ChartType::Column => XlsxChart::new_column(),
+        ChartType::Doughnut => XlsxChart::new_doughnut(),
+        ChartType::Line => XlsxChart::new_line(),
+        ChartType::Pie => XlsxChart::new_pie(),
+        ChartType::Radar => XlsxChart::new_radar(),
+        ChartType::Scatter => XlsxChart::new_scatter(),
+        ChartType::Stock => XlsxChart::new_stock(),
+    };
+    xlsx.set_name(&chart.name);
+    for series in &chart.series {
+        let added = xlsx.add_series();
+        added.set_values(chart_range(sheet, &series.values).as_str());
+        if let Some(categories) = &series.categories {
+            added.set_categories(chart_range(sheet, categories).as_str());
+        }
+        if let Some(name) = &series.name {
+            if Coordinate::parse(name).is_ok() || name.contains('!') {
+                added.set_name(chart_range(sheet, name).as_str());
+            } else {
+                added.set_name(name.as_str());
+            }
+        }
+    }
+    match &chart.title {
+        Some(title) => {
+            xlsx.title().set_name(title.as_str());
+        }
+        None => {
+            xlsx.title().set_hidden();
+        }
+    }
+    if let Some(title) = &chart.x_axis_title {
+        xlsx.x_axis().set_name(title.as_str());
+    }
+    if let Some(title) = &chart.y_axis_title {
+        xlsx.y_axis().set_name(title.as_str());
+    }
+    match chart.legend.as_deref() {
+        None => {
+            xlsx.legend().set_hidden();
+        }
+        Some(position) => {
+            let position = match position {
+                "l" => ChartLegendPosition::Left,
+                "t" => ChartLegendPosition::Top,
+                "b" => ChartLegendPosition::Bottom,
+                "tr" => ChartLegendPosition::TopRight,
+                _ => ChartLegendPosition::Right,
+            };
+            xlsx.legend().set_position(position);
+        }
+    }
+    let (_, _, width, height) = chart_box(sheet, chart).unwrap_or((0, 0, 480, 288));
+    xlsx.set_width(width).set_height(height);
+    xlsx
 }
 
 /// One rich text run's format: the cell's style with the run's font on top.
