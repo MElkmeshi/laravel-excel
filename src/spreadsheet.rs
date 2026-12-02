@@ -389,6 +389,14 @@ impl Worksheet {
         Ok(())
     }
 
+    /// Keeps only the cells `keep` accepts.
+    pub(crate) fn retain_cells(&mut self, mut keep: impl FnMut(Coordinate) -> bool) {
+        for (row, cells) in &mut self.cells {
+            cells.retain(|column, _| keep(Coordinate::new(*column, *row)));
+        }
+        self.cells.retain(|_, cells| !cells.is_empty());
+    }
+
     /// Sets the value of the cell at a coordinate.
     pub fn set_value_at(&mut self, coordinate: Coordinate, value: Value) {
         self.cell_mut(coordinate).value = value;

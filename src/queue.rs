@@ -483,6 +483,10 @@ pub(crate) async fn read_in_chunks(
     crate::import::before_import(import, &total_rows, &context.listeners)?;
 
     let concerns = import.__concerns();
+    let progress = concerns.progress_bar;
+    if let Some(progress) = progress {
+        progress.progress_start(total_rows.values().map(|rows| u64::from(*rows)).sum());
+    }
     let chunk_size = concerns.chunk_reading.map_or(1, |chunk| chunk.chunk_size().max(1));
     let owned = match concerns.multiple_sheets {
         Some(multiple) => multiple.sheets().imports(),
@@ -557,6 +561,9 @@ pub(crate) async fn read_in_chunks(
             }
         }
         crate::import::after_import(import, &total_rows, &context.listeners)?;
+        if let Some(progress) = import.__concerns().progress_bar {
+            progress.progress_finish();
+        }
         return Ok(None);
     }
 
@@ -613,6 +620,9 @@ pub(crate) async fn read_in_chunks(
             after = after.on_queue(queue_name);
         }
         after.await?;
+        if let Some(progress) = import.__concerns().progress_bar {
+            progress.progress_finish();
+        }
         return Ok(Some(Queued::Jobs(count)));
     }
 
@@ -624,5 +634,9 @@ pub(crate) async fn read_in_chunks(
         markers: Vec::new(),
         interval: 60,
     }));
-    dispatch_chain(jobs, connection, queue_name, batched).await.map(Some)
+    let dispatched = dispatch_chain(jobs, connection, queue_name, batched).await.map(Some);
+    if let Some(progress) = import.__concerns().progress_bar {
+        progress.progress_finish();
+    }
+    dispatched
 }

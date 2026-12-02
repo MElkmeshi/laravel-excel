@@ -59,6 +59,8 @@ pub mod __private {
     pub use laravel::Result;
     pub use serde_json;
 
+    #[cfg(feature = "scout")]
+    pub use crate::export::write_scout;
     pub use crate::export::{
         ExportConcerns, SheetWriter, Source, count_query, write_array, write_collection, write_generator,
         write_iterator, write_query,
@@ -144,6 +146,9 @@ macro_rules! __export_concern {
     ($s:tt, $c:ident, FromQuery) => {
         $c.source = $crate::__private::Source::Query;
     };
+    ($s:tt, $c:ident, FromScout) => {
+        $c.source = $crate::__private::Source::Scout;
+    };
     ($s:tt, $c:ident, FromView) => {
         $c.view = Some($s);
     };
@@ -171,6 +176,9 @@ macro_rules! __export_concern {
     ($s:tt, $c:ident, WithMultipleSheets) => {
         $c.multiple_sheets = Some($s);
     };
+    ($s:tt, $c:ident, WithConditionalSheets) => {
+        $c.multiple_sheets = Some($s);
+    };
     ($s:tt, $c:ident, WithStyles) => {
         $c.styles = Some($s);
     };
@@ -183,6 +191,9 @@ macro_rules! __export_concern {
     ($s:tt, $c:ident, WithStrictNullComparison) => {
         let _: &dyn $crate::concerns::WithStrictNullComparison = $s;
         $c.strict_null_comparison = true;
+    };
+    ($s:tt, $c:ident, HasReferencesToOtherSheets) => {
+        let _: &dyn $crate::concerns::HasReferencesToOtherSheets = $s;
     };
     ($s:tt, $c:ident, WithProperties) => {
         $c.properties = Some($s);
@@ -263,6 +274,9 @@ macro_rules! __export_source {
     };
     ($s:tt, $sheet:ident, $window:ident, [FromQuery $(, $rest:ident)*], $all:tt) => {
         $crate::__private::write_query($s, $sheet, $window, $crate::__export_mapper!($s, $all)).await
+    };
+    ($s:tt, $sheet:ident, $window:ident, [FromScout $(, $rest:ident)*], $all:tt) => {
+        $crate::__private::write_scout($s, $sheet, $crate::__export_mapper!($s, $all)).await
     };
     ($s:tt, $sheet:ident, $window:ident, [$other:ident $(, $rest:ident)*], $all:tt) => {
         $crate::__export_source!($s, $sheet, $window, [$($rest),*], $all)
@@ -468,6 +482,16 @@ macro_rules! __import_concern {
         let _: &dyn $crate::concerns::WithFormatData = $s;
         $c.format_data = true;
     };
+    ($s:tt, $c:ident, WithSkipDuplicates) => {
+        let _: &dyn $crate::concerns::WithSkipDuplicates = $s;
+        $c.skip_duplicates = true;
+    };
+    ($s:tt, $c:ident, WithReadFilter) => {
+        $c.read_filter = Some($s);
+    };
+    ($s:tt, $c:ident, WithProgressBar) => {
+        $c.progress_bar = Some($s);
+    };
     ($s:tt, $c:ident, WithStrictNullComparison) => {
         let _: &dyn $crate::concerns::WithStrictNullComparison = $s;
         $c.strict_null_comparison = true;
@@ -483,6 +507,9 @@ macro_rules! __import_concern {
         $c.value_binder = Some($s);
     };
     ($s:tt, $c:ident, WithMultipleSheets) => {
+        $c.multiple_sheets = Some($s);
+    };
+    ($s:tt, $c:ident, WithConditionalSheets) => {
         $c.multiple_sheets = Some($s);
     };
     ($s:tt, $c:ident, WithBatchInserts) => {

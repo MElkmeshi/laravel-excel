@@ -693,7 +693,13 @@ pub(crate) async fn load(
         tsv: extension(file_name).as_deref() == Some("tsv"),
         style_information: crate::import::requires_style_information(import),
     };
-    Ok((kind, crate::reader::read(bytes, kind, &options)?))
+    let mut sheets = crate::reader::read(bytes, kind, &options)?;
+    if let Some(filter) = concerns.read_filter {
+        for sheet in &mut sheets {
+            sheet.filter(filter);
+        }
+    }
+    Ok((kind, sheets))
 }
 
 /// `Reader::read()`.

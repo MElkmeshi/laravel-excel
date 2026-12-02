@@ -80,6 +80,15 @@ impl ReadSheet {
         Value::String(crate::number_formatter::format_value(&value, format))
     }
 
+    /// Drops the cells `WithReadFilter` rejects.
+    pub(crate) fn filter(&mut self, filter: &(dyn crate::concerns::WithReadFilter + Sync)) {
+        let name = self.name().to_owned();
+        let keep = |coordinate: Coordinate| filter.read_cell(&coordinate.column_letter(), coordinate.row, &name);
+        self.worksheet.retain_cells(keep);
+        self.formulas
+            .retain(|(row, column), _| keep(Coordinate::new(*column, *row)));
+    }
+
     fn apply(&mut self, extras: SheetExtras) {
         for (coordinate, runs) in extras.rich_texts {
             self.worksheet.set_rich_text(coordinate, runs);

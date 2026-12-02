@@ -101,6 +101,18 @@ pub trait FromQuery {
     fn query(&self) -> laravel::db::Builder<Self::Model>;
 }
 
+/// `FromScout`: the sheet's rows are a search's results, read page by page with the chunk size
+/// (`WithCustomChunkSize` or `excel.exports.chunk_size`), as Laravel Excel paginates a Scout
+/// builder. Needs the `scout` feature, which enables `laravel::search`.
+#[cfg(feature = "scout")]
+pub trait FromScout {
+    /// The model the search returns.
+    type Model: laravel::search::Searchable + Send;
+
+    /// The search, such as `Post::search("rust")`.
+    fn scout(&self) -> laravel::search::Query<Self::Model>;
+}
+
 /// `FromView`: the sheet is an HTML table, rendered from a view and read like PhpSpreadsheet's
 /// HTML reader reads it.
 pub trait FromView {
@@ -149,6 +161,27 @@ pub trait WithTitle {
 pub trait WithMultipleSheets {
     /// The sheets.
     fn sheets(&self) -> Sheets;
+}
+
+/// `WithConditionalSheets`: the sheets are the selected ones of [`conditional_sheets`]: the
+/// trait's `onlySheets()` and `conditionalSheets()`. Keep the selection in a field and return it
+/// from [`selected_sheets`]; declare `WithConditionalSheets` in `export!`/`import!` instead of
+/// `WithMultipleSheets`.
+///
+/// [`conditional_sheets`]: WithConditionalSheets::conditional_sheets
+/// [`selected_sheets`]: WithConditionalSheets::selected_sheets
+pub trait WithConditionalSheets {
+    /// Every sheet, under the keys `selected_sheets` picks from.
+    fn conditional_sheets(&self) -> Sheets;
+
+    /// The keys of the sheets to use: what `onlySheets()` stored.
+    fn selected_sheets(&self) -> Vec<crate::sheets::SheetKey>;
+}
+
+impl<T: WithConditionalSheets> WithMultipleSheets for T {
+    fn sheets(&self) -> Sheets {
+        self.conditional_sheets().only(self.selected_sheets())
+    }
 }
 
 /// `WithStyles`: styles for cells, ranges, rows and columns, applied after the data is written.
@@ -235,6 +268,36 @@ pub trait WithColumns {
     /// The columns.
     fn columns(&self) -> Vec<crate::columns::Column>;
 }
+
+/// `WithProgressBar`: the import reports its progress: the `progressStart()`,
+/// `progressAdvance()` and `progressFinish()` calls Laravel Excel makes on
+/// `getConsoleOutput()`. Forward them to a console progress bar, such as the one
+/// `laravel::console` starts with `progress(total, message)`.
+pub trait WithProgressBar {
+    /// The rows to read: the sheet's highest row, or with `WithChunkReading` all sheets' rows.
+    fn progress_start(&self, total: u64);
+    /// One more row was read.
+    fn progress_advance(&self, step: u64);
+    /// The sheet, or with `WithChunkReading` the import, is done.
+    fn progress_finish(&self);
+}
+
+/// `WithSkipDuplicates`: `ToModel` rows that break a unique index are skipped, as
+/// `insertOrIgnore()` skips them. Rows are inserted one by one, and only unique violations are
+/// skipped; other errors go to `SkipsOnError` or fail the import.
+pub trait WithSkipDuplicates {}
+
+/// `WithReadFilter`: only the cells the filter accepts are read: PhpSpreadsheet's
+/// `IReadFilter::readCell()`. Columns are letters such as `B`; rows start at 1.
+pub trait WithReadFilter {
+    /// Whether to read the cell.
+    fn read_cell(&self, column: &str, row: u32, worksheet_name: &str) -> bool;
+}
+
+/// `HasReferencesToOtherSheets`: in PHP, formulas of an imported sheet are calculated with the
+/// other sheets loaded. This port reads the results stored in the file, which already include
+/// other sheets, so the marker changes nothing.
+pub trait HasReferencesToOtherSheets {}
 
 /// `WithFormatData`: imported values as the cells show them, with their number formats, such as
 /// `05/03/2024` for a date cell. Number formats are read from XLSX files; XLS, ODS and CSV values

@@ -22,6 +22,8 @@ mysql = ["laravel-rust/database-mysql"]
 ## Writes PDF (`Type::Dompdf`, `Mpdf`, `Tcpdf`) by rendering the HTML writer's output with
 ## laravel-pdf, as Laravel Excel renders it with dompdf, mPDF or TCPDF.
 pdf = ["dep:laravel-pdf"]
+## `FromScout`: exports from a `laravel::search` query (the framework's Scout).
+scout = ["laravel-rust/search"]
 
 [dependencies]
 laravel-rust = { version = "0.1.4", default-features = false, features = ["database"] }

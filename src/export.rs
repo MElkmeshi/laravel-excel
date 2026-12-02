@@ -63,6 +63,7 @@ pub enum Source {
     Iterator,
     Generator,
     Query,
+    Scout,
 }
 
 type Headings<'a> = Box<dyn Fn() -> laravel::Result<Vec<Row>> + Send + Sync + 'a>;
@@ -654,6 +655,26 @@ where
             Ok(())
         }
     }
+}
+
+#[doc(hidden)]
+#[cfg(feature = "scout")]
+pub async fn write_scout<E, F, R>(export: &E, sheet: &mut SheetWriter<'_>, map: F) -> laravel::Result<()>
+where
+    E: crate::concerns::FromScout + Sync,
+    F: Fn(E::Model) -> R + Send,
+    R: IntoRows,
+{
+    let scout = export.scout();
+    let chunk_size = sheet.chunk_size().max(1);
+    let first = scout.paginate(chunk_size).page(1).await?;
+    let last_page = first.last_page();
+    sheet.append_rows(first.into_items().into_iter().map(&map))?;
+    for page in 2..=last_page {
+        let items = scout.paginate(chunk_size).page(page).await?.into_items();
+        sheet.append_rows(items.into_iter().map(&map))?;
+    }
+    Ok(())
 }
 
 #[doc(hidden)]

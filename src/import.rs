@@ -82,6 +82,9 @@ pub struct ImportConcerns<'a> {
     pub columns: Option<&'a (dyn crate::concerns::WithColumns + Sync)>,
     pub format_data: bool,
     pub strict_null_comparison: bool,
+    pub skip_duplicates: bool,
+    pub read_filter: Option<&'a (dyn crate::concerns::WithReadFilter + Sync)>,
+    pub progress_bar: Option<&'a (dyn crate::concerns::WithProgressBar + Sync)>,
 }
 
 impl ImportConcerns<'_> {
@@ -286,13 +289,14 @@ pub struct SheetImport<'a> {
     pub(crate) ignore_empty: bool,
 }
 
-struct RowReader {
+struct RowReader<'c> {
     headings: Vec<Key>,
     grouped: Vec<bool>,
     end_column: Option<u32>,
     calculate: bool,
     format_data: bool,
     columns: Option<crate::columns::ColumnCollection>,
+    progress: Option<&'c (dyn crate::concerns::WithProgressBar + Sync)>,
 }
 
 impl SheetImport<'_> {
@@ -321,7 +325,7 @@ impl SheetImport<'_> {
             .fold(value, |value, middleware| middleware.call(value))
     }
 
-    fn reader(&self, concerns: &ImportConcerns<'_>) -> laravel::Result<RowReader> {
+    fn reader<'c>(&self, concerns: &ImportConcerns<'c>) -> laravel::Result<RowReader<'c>> {
         let end_column = concerns.end_column()?;
         let calculate = concerns.calculated_formulas;
         let mut headings = Vec::new();
@@ -371,11 +375,15 @@ impl SheetImport<'_> {
             calculate,
             format_data: concerns.format_data,
             columns,
+            progress: concerns.progress_bar,
         })
     }
 
     /// `Row::toArray()`: the row's values under their headings or positions.
-    fn row(&self, reader: &RowReader, number: u32) -> Row {
+    fn row(&self, reader: &RowReader<'_>, number: u32) -> Row {
+        if let Some(progress) = reader.progress {
+            progress.progress_advance(1);
+        }
         if let Some(columns) = &reader.columns {
             return columns.read_row(self.sheet, number);
         }
@@ -560,6 +568,20 @@ where
     I: ToModel + Sync,
 {
     let location = Location::caller();
+    if concerns.skip_duplicates && concerns.upserts.is_none() {
+        for row in rows {
+            let models: Vec<_> = import.model(row).into_iter().collect();
+            for model in models {
+                let create = <I::Model as Model>::Create::from(model.__into_row(location));
+                match create.await {
+                    Ok(_) => {}
+                    Err(error) if laravel::db::is_unique_violation(&error) => {}
+                    Err(error) => handle_error(concerns, error)?,
+                }
+            }
+        }
+        return Ok(());
+    }
     if mass {
         let models: Vec<_> = rows.into_iter().flat_map(|row| import.model(row)).collect();
         if models.is_empty() {
@@ -774,6 +796,11 @@ pub(crate) async fn import_sheet(
                 sheet: &mut sheet.worksheet,
             })?;
         }
+        if let Some(progress) = concerns.progress_bar
+            && concerns.chunk_reading.is_none()
+        {
+            progress.progress_start(u64::from(sheet.highest_row()));
+        }
     }
     {
         let middleware = context.config.imports.cell_middleware.clone();
@@ -798,6 +825,11 @@ pub(crate) async fn import_sheet(
         events.after_sheet(&mut AfterSheet {
             sheet: &mut sheet.worksheet,
         })?;
+    }
+    if let Some(progress) = concerns.progress_bar
+        && concerns.chunk_reading.is_none()
+    {
+        progress.progress_finish();
     }
     if let Some(offset) = window.chunk_offset {
         let event = AfterChunk { start_row: offset };
