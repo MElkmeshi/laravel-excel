@@ -3,6 +3,7 @@
 //! A community port of [Laravel Excel](https://github.com/SpartnerNL/Laravel-Excel)
 //! (`maatwebsite/excel` 4.0.7) by Rivervo. See the README for installation and usage.
 
+pub mod columns;
 pub mod concerns;
 pub mod config;
 mod console;
@@ -14,15 +15,18 @@ mod export;
 mod fake;
 mod html;
 mod import;
+mod number_formatter;
 mod provider;
 mod queue;
 mod reader;
+mod rich_text;
 mod row;
 pub mod sheets;
 pub mod spreadsheet;
 pub mod style;
 mod value;
 mod writer;
+mod xlsx_extras;
 
 pub use config::{CsvExportSettings, CsvImportSettings, ExcelConfig};
 pub use error::{ExcelError, Failure, ValidationException};
@@ -37,9 +41,10 @@ pub use provider::{Errors, ExcelServiceProvider, Failures, HeadingRowImport};
 pub use queue::{QueuedExportJob, QueuedImportJob};
 pub use row::{IntoRows, Key, Row};
 pub use sheets::{SheetKey, Sheets};
-pub use spreadsheet::{Drawing, Spreadsheet, Worksheet};
+pub use spreadsheet::{Comment, Drawing, Hyperlink, Spreadsheet, TextRun, Worksheet};
 pub use style::{Style, number_format};
 pub use value::{DefaultValueBinder, StringValueBinder, Value, ValueBinder, date_time_to_excel, excel_to_date_time};
+pub use xlsx_extras::ImageContent;
 
 /// What the macros expand to. Not part of the public API.
 #[doc(hidden)]
@@ -145,7 +150,12 @@ macro_rules! __export_concern {
             $crate::IntoRows::into_rows($crate::concerns::WithHeadings::headings($s))
         }));
     };
-    ($s:tt, $c:ident, WithMapping) => {};
+    ($s:tt, $c:ident, WithMapping) => {
+        $c.mapping = true;
+    };
+    ($s:tt, $c:ident, WithColumns) => {
+        $c.columns = Some($s);
+    };
     ($s:tt, $c:ident, WithColumnFormatting) => {
         $c.column_formatting = Some($s);
     };
@@ -448,6 +458,17 @@ macro_rules! __import_concern {
     ($s:tt, $c:ident, WithCalculatedFormulas) => {
         let _: &dyn $crate::concerns::WithCalculatedFormulas = $s;
         $c.calculated_formulas = true;
+    };
+    ($s:tt, $c:ident, WithColumns) => {
+        $c.columns = Some($s);
+    };
+    ($s:tt, $c:ident, WithFormatData) => {
+        let _: &dyn $crate::concerns::WithFormatData = $s;
+        $c.format_data = true;
+    };
+    ($s:tt, $c:ident, WithStrictNullComparison) => {
+        let _: &dyn $crate::concerns::WithStrictNullComparison = $s;
+        $c.strict_null_comparison = true;
     };
     ($s:tt, $c:ident, WithEvents) => {
         $c.events = Some($s);

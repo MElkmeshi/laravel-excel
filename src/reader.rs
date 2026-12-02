@@ -14,12 +14,14 @@ use crate::error::ExcelError;
 use crate::excel::Type;
 use crate::spreadsheet::Worksheet;
 use crate::value::{Value, ValueBinder};
+use crate::xlsx_extras::{ImageContent, SheetExtras};
 
 /// One sheet of a read file: its values, and the formulas of its formula cells.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ReadSheet {
     pub worksheet: Worksheet,
     formulas: HashMap<(u32, u32), String>,
+    pub images: Vec<ImageContent>,
 }
 
 impl ReadSheet {
@@ -27,6 +29,7 @@ impl ReadSheet {
         Self {
             worksheet: Worksheet::new(name),
             formulas: HashMap::new(),
+            images: Vec::new(),
         }
     }
 
@@ -56,6 +59,33 @@ impl ReadSheet {
         }
     }
 
+    /// The value as the cell shows it, with its own number format or `format`:
+    /// `getFormattedValue()`.
+    pub fn formatted(&self, coordinate: Coordinate, calculate: bool, format: Option<&str>) -> Value {
+        let value = self.value(coordinate, calculate);
+        if value.is_null() {
+            return value;
+        }
+        let style = self.worksheet.effective_style(coordinate);
+        let format = format.or(style.number_format.as_deref()).unwrap_or("General");
+        Value::String(crate::number_formatter::format_value(&value, format))
+    }
+
+    fn apply(&mut self, extras: SheetExtras) {
+        for (coordinate, runs) in extras.rich_texts {
+            self.worksheet.set_rich_text(coordinate, runs);
+        }
+        for (coordinate, hyperlink) in extras.hyperlinks {
+            self.worksheet.set_hyperlink(coordinate, hyperlink);
+        }
+        for (coordinate, format) in extras.number_formats {
+            if self.worksheet.cell_exists(coordinate) {
+                let _ = self.worksheet.set_number_format(&coordinate.to_string(), &format);
+            }
+        }
+        self.images = extras.images;
+    }
+
     fn set(&mut self, coordinate: Coordinate, value: Value) {
         self.worksheet.set_value_at(coordinate, value);
     }
@@ -67,12 +97,26 @@ pub(crate) struct ReadOptions<'a> {
     pub ignore_empty: bool,
     pub binder: &'a (dyn ValueBinder + Sync),
     pub tsv: bool,
+    /// Also reads rich text, links, images and number formats (XLSX only): a reader out of
+    /// read-only mode.
+    pub style_information: bool,
 }
 
 /// Reads every sheet of `bytes` as `kind`.
 pub(crate) fn read(bytes: &[u8], kind: Type, options: &ReadOptions<'_>) -> Result<Vec<ReadSheet>, ExcelError> {
     match kind {
-        Type::Xlsx => workbook::<Xlsx<_>>(bytes, options),
+        Type::Xlsx => {
+            let mut sheets = workbook::<Xlsx<_>>(bytes, options)?;
+            if options.style_information {
+                let mut extras = crate::xlsx_extras::read(bytes);
+                for sheet in &mut sheets {
+                    if let Some(extras) = extras.remove(sheet.name()) {
+                        sheet.apply(extras);
+                    }
+                }
+            }
+            Ok(sheets)
+        }
         Type::Xls => workbook::<Xls<_>>(bytes, options),
         Type::Ods => workbook::<Ods<_>>(bytes, options),
         Type::Csv | Type::Tsv => Ok(vec![csv(bytes, options, kind == Type::Tsv || options.tsv)?]),
@@ -262,6 +306,7 @@ mod tests {
             ignore_empty: false,
             binder: &DefaultValueBinder,
             tsv: false,
+            style_information: false,
         };
         let sheet = csv(b"a1;b1\n2;=1+1\n", &options, false).unwrap();
         assert_eq!(sheet.value(Coordinate::new(2, 1), false), Value::String("b1".into()));

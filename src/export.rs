@@ -3,6 +3,7 @@
 use futures_util::future::BoxFuture;
 use futures_util::{StreamExt, TryStreamExt};
 
+use crate::columns::{ColumnCollection, PendingImage, WriteContext};
 use crate::concerns::{
     FromArray, FromCollection, FromGenerator, FromIterator, FromQuery, FromView, ShouldQueue, WithBackgroundColor,
     WithColumnFormatting, WithColumnWidths, WithCustomChunkSize, WithCustomCsvSettings, WithCustomStartCell,
@@ -14,7 +15,7 @@ use crate::coordinate::{Coordinate, column_index_from_string, string_from_column
 use crate::error::ExcelError;
 use crate::events::{AfterSheet, BeforeExport, BeforeSheet, BeforeWriting, GlobalListeners};
 use crate::row::{IntoRows, Row};
-use crate::spreadsheet::{Spreadsheet, Worksheet};
+use crate::spreadsheet::{Drawing, Spreadsheet, Worksheet};
 use crate::style::Style;
 use crate::value::{DefaultValueBinder, StringValueBinder, Value, ValueBinder};
 
@@ -97,6 +98,8 @@ pub struct ExportConcerns<'a> {
     pub pre_calculate_formulas: bool,
     pub should_queue: Option<&'a (dyn ShouldQueue + Sync)>,
     pub should_batch: bool,
+    pub mapping: bool,
+    pub columns: Option<&'a (dyn crate::concerns::WithColumns + Sync)>,
 }
 
 /// What an export runs with: the configuration and the global listeners.
@@ -129,6 +132,8 @@ pub struct SheetWriter<'a> {
     start_cell: Option<Coordinate>,
     strict_null_comparison: bool,
     chunk_size: u64,
+    columns: Option<(ColumnCollection, u32)>,
+    images: Vec<PendingImage>,
 }
 
 impl SheetWriter<'_> {
@@ -138,7 +143,20 @@ impl SheetWriter<'_> {
     }
 
     /// Appends rows below the existing ones, starting at the start cell's column: `append()`.
-    pub fn append(&mut self, rows: Vec<Row>) {
+    /// With `WithColumns`, each row is written through the columns: `appendRowsWithColumns()`.
+    pub fn append(&mut self, rows: Vec<Row>) -> laravel::Result<()> {
+        if let Some((columns, heading_row)) = &self.columns {
+            let mut row_number = self.worksheet.highest_row().max(*heading_row);
+            let mut context = WriteContext {
+                binder: self.binder,
+                images: &mut self.images,
+            };
+            for row in &rows {
+                row_number += 1;
+                columns.write_row(self.worksheet, row_number, row, &mut context)?;
+            }
+            return Ok(());
+        }
         append(
             self.worksheet,
             self.binder,
@@ -146,6 +164,7 @@ impl SheetWriter<'_> {
             self.start_cell,
             self.strict_null_comparison,
         );
+        Ok(())
     }
 
     /// Converts and appends data: `appendRows()`.
@@ -154,11 +173,11 @@ impl SheetWriter<'_> {
         for item in items {
             rows.extend(item.into_rows()?);
             if rows.len() >= 1000 {
-                self.append(std::mem::take(&mut rows));
+                self.append(std::mem::take(&mut rows))?;
             }
         }
         if !rows.is_empty() {
-            self.append(rows);
+            self.append(rows)?;
         }
         Ok(())
     }
@@ -355,7 +374,12 @@ pub(crate) fn open_sheet(
         return Err(ExcelError::QueryOrCollectionAndView.into());
     }
 
-    if concerns.view.is_none()
+    if let Some((columns, heading_row)) = sheet_columns(&concerns)? {
+        if columns.has_multiple() {
+            return Err(ExcelError::MultipleColumnsOnExport.into());
+        }
+        columns.write_headings(worksheet, heading_row);
+    } else if concerns.view.is_none()
         && let Some(headings) = &concerns.headings
     {
         let rows = headings()?;
@@ -393,9 +417,63 @@ pub(crate) async fn write_sheet(
         chunk_size: concerns
             .chunk_size
             .map_or(context.config.chunk_size, |chunk| chunk.chunk_size()),
+        columns: sheet_columns(&concerns)?,
+        images: Vec::new(),
     };
     drop(concerns);
-    sheet_export.__write(&mut writer, window).await
+    sheet_export.__write(&mut writer, window).await?;
+    let images = std::mem::take(&mut writer.images);
+    place_images(writer.worksheet, images).await
+}
+
+/// The sheet's `WithColumns`, placed after the start cell, and the heading row: `columnsFor()`
+/// and `headingRowFor()`. Fails on the concerns columns can't be combined with.
+fn sheet_columns(concerns: &ExportConcerns<'_>) -> laravel::Result<Option<(ColumnCollection, u32)>> {
+    let Some(with_columns) = concerns.columns else {
+        return Ok(None);
+    };
+    if concerns.headings.is_some() {
+        return Err(ExcelError::ColumnsAndHeadings.into());
+    }
+    if concerns.mapping {
+        return Err(ExcelError::ColumnsAndMapping.into());
+    }
+    let start = start_cell(concerns)?.unwrap_or(Coordinate::new(1, 1));
+    let columns = ColumnCollection::make(
+        with_columns.columns(),
+        None,
+        start.column - 1,
+        false,
+        concerns.strict_null_comparison,
+    )?;
+    Ok(Some((columns, start.row)))
+}
+
+/// Reads each `Image` column's file from its disk and places it: `Image::writeValue()`. A file
+/// that doesn't exist is skipped, as `realpath()` failing is.
+async fn place_images(worksheet: &mut Worksheet, images: Vec<PendingImage>) -> laravel::Result<()> {
+    for image in images {
+        let disk = match &image.disk {
+            Some(name) => laravel::storage::disk(name)?,
+            None => laravel::storage::default_disk()?,
+        };
+        if !disk.exists(&image.path).await.unwrap_or(false) {
+            continue;
+        }
+        let content = disk.get(&image.path).await?;
+        let mut drawing = Drawing::new(image.path.clone())
+            .coordinates(image.coordinate.to_string())
+            .content(content.to_vec());
+        if let Some(height) = image.height {
+            drawing = drawing.height(height as u32);
+            worksheet.set_row_height(image.coordinate.row, height);
+        }
+        if let Some(width) = image.width {
+            drawing = drawing.width(width as u32);
+        }
+        worksheet.add_drawing(drawing);
+    }
+    Ok(())
 }
 
 /// `Sheet::close()`: formats, sizes, styles, and `AfterSheet`.
@@ -407,6 +485,10 @@ pub(crate) fn close_sheet(
 ) -> laravel::Result<()> {
     let concerns = sheet_export.__concerns();
     let worksheet = spreadsheet.sheet_mut(index).expect("the sheet exists");
+
+    if let Some((columns, heading_row)) = sheet_columns(&concerns)? {
+        columns.after_writing(worksheet, heading_row)?;
+    }
 
     if let Some(drawings) = concerns.drawings {
         for drawing in drawings.drawings() {

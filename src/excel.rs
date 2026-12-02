@@ -678,6 +678,7 @@ pub(crate) async fn load(
         ignore_empty: config.imports.ignore_empty,
         binder: concerns.binder(config),
         tsv: extension(file_name).as_deref() == Some("tsv"),
+        style_information: crate::import::requires_style_information(import),
     };
     Ok((kind, crate::reader::read(bytes, kind, &options)?))
 }

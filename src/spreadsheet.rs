@@ -142,6 +142,76 @@ pub struct ColumnDimension {
     pub width: Option<f64>,
     /// Whether the width fits the content when the file is written.
     pub auto_size: bool,
+    /// Whether the column is hidden: `setVisible(false)`.
+    #[serde(default)]
+    pub hidden: bool,
+    /// Whether the column is collapsed: `setCollapsed(true)`.
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
+/// A cell's link: `getHyperlink()`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Hyperlink {
+    /// The link.
+    pub url: String,
+    /// The tooltip shown on hover.
+    pub tooltip: Option<String>,
+}
+
+/// A cell's comment: `getComment()`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Comment {
+    /// The text.
+    pub text: String,
+    /// The author.
+    pub author: Option<String>,
+    /// The width in pixels, or Excel's default.
+    pub width: Option<u32>,
+    /// The height in pixels, or Excel's default.
+    pub height: Option<u32>,
+    /// Whether the comment is always shown: `setVisible(true)`.
+    pub visible: bool,
+    /// The background color, as `RRGGBB` hex.
+    pub fill_color: Option<String>,
+}
+
+impl Comment {
+    /// A comment with this text.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// One run of a rich text cell: text in one font. `PhpOffice\PhpSpreadsheet\RichText\Run`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TextRun {
+    /// The text.
+    pub text: String,
+    /// The run's font; an empty style for plain text.
+    #[serde(default, skip_serializing_if = "Style::is_empty")]
+    pub style: Style,
+    /// Superscript.
+    #[serde(default)]
+    pub superscript: bool,
+    /// Subscript.
+    #[serde(default)]
+    pub subscript: bool,
+    /// Plain text outside any run (a `TextElement`), read back without a `<span>`.
+    #[serde(default)]
+    pub plain: bool,
+}
+
+/// The auto filter of one column: `getAutoFilter()->getColumn()`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ColumnFilter {
+    /// `filters` (a list of values) or `customFilters` (comparisons).
+    pub filter_type: String,
+    /// The rules, as `(operator, value)` pairs such as `("equal", "Yes")`.
+    pub rules: Vec<(String, String)>,
 }
 
 /// An image placed on a sheet: `WithDrawings` returns these, like PhpSpreadsheet's `Drawing`.
@@ -157,6 +227,13 @@ pub struct Drawing {
     pub description: Option<String>,
     /// The height in pixels, scaling the image proportionally.
     pub height: Option<u32>,
+    /// The width in pixels, scaling the image proportionally; wins over `height`, as the later
+    /// `setWidth()` does.
+    #[serde(default)]
+    pub width: Option<u32>,
+    /// The image's bytes, instead of reading `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<Vec<u8>>,
     /// The horizontal offset in pixels.
     pub offset_x: u32,
     /// The vertical offset in pixels.
@@ -172,9 +249,23 @@ impl Drawing {
             name: None,
             description: None,
             height: None,
+            width: None,
+            content: None,
             offset_x: 0,
             offset_y: 0,
         }
+    }
+
+    /// The width in pixels, scaling the image proportionally: `setWidth()`.
+    pub fn width(mut self, width: u32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// The image's bytes, instead of a file.
+    pub fn content(mut self, content: Vec<u8>) -> Self {
+        self.content = Some(content);
+        self
     }
 
     /// Places the image at a cell, such as `B3`: `setCoordinates()`.
@@ -226,6 +317,14 @@ pub struct Worksheet {
     print_area: Option<String>,
     auto_filter: Option<String>,
     drawings: Vec<Drawing>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    hyperlinks: BTreeMap<String, Hyperlink>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    comments: BTreeMap<String, Comment>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    rich_texts: BTreeMap<String, Vec<TextRun>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    column_filters: BTreeMap<u32, ColumnFilter>,
 }
 
 impl Worksheet {
@@ -556,6 +655,65 @@ impl Worksheet {
     }
 
     /// The images on the sheet.
+    /// Sets a cell's link: `getCell()->getHyperlink()->setUrl()->setTooltip()`.
+    pub fn set_hyperlink(&mut self, coordinate: Coordinate, hyperlink: Hyperlink) {
+        self.hyperlinks.insert(coordinate.to_string(), hyperlink);
+    }
+
+    /// A cell's link.
+    pub fn hyperlink(&self, coordinate: Coordinate) -> Option<&Hyperlink> {
+        self.hyperlinks.get(&coordinate.to_string())
+    }
+
+    /// The links, by coordinate.
+    pub fn hyperlinks(&self) -> &BTreeMap<String, Hyperlink> {
+        &self.hyperlinks
+    }
+
+    /// A cell's comment, created when missing: `getComment($coordinate)`.
+    pub fn comment_mut(&mut self, coordinate: Coordinate) -> &mut Comment {
+        self.comments.entry(coordinate.to_string()).or_default()
+    }
+
+    /// A cell's comment.
+    pub fn comment(&self, coordinate: Coordinate) -> Option<&Comment> {
+        self.comments.get(&coordinate.to_string())
+    }
+
+    /// The comments, by coordinate.
+    pub fn comments(&self) -> &BTreeMap<String, Comment> {
+        &self.comments
+    }
+
+    /// Sets a cell to rich text: a `RichText` value. The cell's value becomes the plain text.
+    pub fn set_rich_text(&mut self, coordinate: Coordinate, runs: Vec<TextRun>) {
+        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+        self.set_value_at(coordinate, Value::String(text));
+        self.rich_texts.insert(coordinate.to_string(), runs);
+    }
+
+    /// A cell's rich text runs.
+    pub fn rich_text(&self, coordinate: Coordinate) -> Option<&[TextRun]> {
+        self.rich_texts.get(&coordinate.to_string()).map(Vec::as_slice)
+    }
+
+    /// The rich text cells, by coordinate.
+    pub fn rich_texts(&self) -> &BTreeMap<String, Vec<TextRun>> {
+        &self.rich_texts
+    }
+
+    /// The auto filter of a column such as `B`: `getAutoFilter()->getColumn()`.
+    pub fn column_filter(&mut self, column: &str) -> Result<&mut ColumnFilter, ExcelError> {
+        let index = column_index_from_string(column)?;
+        Ok(self.column_filters.entry(index).or_default())
+    }
+
+    /// The column auto filters, by column index.
+    pub fn column_filters(&self) -> &BTreeMap<u32, ColumnFilter> {
+        &self.column_filters
+    }
+
+    /// The images.
     pub fn drawings(&self) -> &[Drawing] {
         &self.drawings
     }

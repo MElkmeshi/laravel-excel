@@ -15,13 +15,13 @@ use crate::spreadsheet::Worksheet;
 use crate::style::{Horizontal, Style, Vertical};
 use crate::value::{Value, bind_default};
 
-struct Tag<'a> {
-    name: String,
-    closing: bool,
-    attributes: &'a str,
+pub(crate) struct Tag<'a> {
+    pub(crate) name: String,
+    pub(crate) closing: bool,
+    pub(crate) attributes: &'a str,
 }
 
-fn parse_tag(raw: &str) -> Option<Tag<'_>> {
+pub(crate) fn parse_tag(raw: &str) -> Option<Tag<'_>> {
     let raw = raw.trim();
     let (closing, raw) = match raw.strip_prefix('/') {
         Some(rest) => (true, rest.trim_start()),
@@ -41,7 +41,7 @@ fn parse_tag(raw: &str) -> Option<Tag<'_>> {
     })
 }
 
-fn attribute(attributes: &str, name: &str) -> Option<String> {
+pub(crate) fn attribute(attributes: &str, name: &str) -> Option<String> {
     let lower = attributes.to_ascii_lowercase();
     let mut search = 0;
     while let Some(found) = lower[search..].find(name) {
@@ -66,7 +66,7 @@ fn attribute(attributes: &str, name: &str) -> Option<String> {
     None
 }
 
-fn decode_entities(text: &str) -> String {
+pub(crate) fn decode_entities(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(amp) = rest.find('&') {
@@ -107,7 +107,7 @@ fn decode_entities(text: &str) -> String {
     out
 }
 
-fn color(value: &str) -> Option<String> {
+pub(crate) fn color(value: &str) -> Option<String> {
     let value = value.trim().trim_start_matches('#');
     (value.len() == 6 && value.chars().all(|c| c.is_ascii_hexdigit())).then(|| value.to_ascii_uppercase())
 }

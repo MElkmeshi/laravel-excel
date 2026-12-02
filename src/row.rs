@@ -61,6 +61,7 @@ impl From<String> for Key {
 pub struct Row {
     cells: IndexMap<Key, Value>,
     number: u32,
+    images: IndexMap<String, crate::xlsx_extras::ImageContent>,
 }
 
 impl Row {
@@ -78,6 +79,7 @@ impl Row {
                 .map(|(i, v)| (Key::Index(i), v))
                 .collect(),
             number: 0,
+            images: IndexMap::new(),
         }
     }
 
@@ -90,6 +92,16 @@ impl Row {
     /// `RemembersRowNumber` remembers.
     pub fn row_number(&self) -> u32 {
         self.number
+    }
+
+    /// The image an `Image` column read under `key`: the `ImageContent` Laravel Excel puts in the
+    /// row. The row's value under `key` is the image's file name.
+    pub fn image(&self, key: &str) -> Option<&crate::xlsx_extras::ImageContent> {
+        self.images.get(key)
+    }
+
+    pub(crate) fn set_image(&mut self, key: String, image: crate::xlsx_extras::ImageContent) {
+        self.images.insert(key, image);
     }
 
     /// The value under `key`, such as `row.get("email")` or `row.get(0)`.
@@ -201,6 +213,7 @@ impl<K: Into<Key>, V: Into<Value>> FromIterator<(K, V)> for Row {
         Self {
             cells: iter.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
             number: 0,
+            images: IndexMap::new(),
         }
     }
 }

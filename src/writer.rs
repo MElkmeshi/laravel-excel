@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use rust_xlsxwriter::{
-    Color, DocProperties, Format, FormatAlign, FormatBorder, FormatUnderline, Formula, Image, Workbook,
-    Worksheet as XlsxWorksheet,
+    Color, DocProperties, FilterCondition, FilterCriteria, Format, FormatAlign, FormatBorder, FormatUnderline, Formula,
+    Image, Note, Url, Workbook, Worksheet as XlsxWorksheet,
 };
 
 use crate::config::CsvExportSettings;
@@ -312,7 +312,69 @@ fn xlsx(spreadsheet: &Spreadsheet) -> Result<Vec<u8>, ExcelError> {
     if spreadsheet.sheet_count() == 0 {
         return Err(ExcelError::NoSheetsFound);
     }
-    workbook.save_to_buffer().map_err(write_error)
+    let bytes = workbook.save_to_buffer().map_err(write_error)?;
+    let collapsed: Vec<(usize, Vec<u32>)> = spreadsheet
+        .sheets()
+        .iter()
+        .enumerate()
+        .map(|(index, sheet)| {
+            let columns = sheet
+                .column_dimensions()
+                .iter()
+                .filter(|(_, dimension)| dimension.collapsed)
+                .map(|(column, _)| *column)
+                .collect::<Vec<_>>();
+            (index, columns)
+        })
+        .filter(|(_, columns)| !columns.is_empty())
+        .collect();
+    if collapsed.is_empty() {
+        return Ok(bytes);
+    }
+    mark_collapsed(&bytes, &collapsed)
+}
+
+/// Adds `collapsed="1"` to the `<col>` elements of collapsed columns: PhpSpreadsheet's
+/// `setCollapsed(true)`, which `rust_xlsxwriter` only writes next to an outline group.
+fn mark_collapsed(bytes: &[u8], collapsed: &[(usize, Vec<u32>)]) -> Result<Vec<u8>, ExcelError> {
+    use std::io::{Read, Write};
+
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(write_error)?;
+    let mut output = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for index in 0..archive.len() {
+        let mut file = archive.by_index(index).map_err(write_error)?;
+        let name = file.name().map_err(write_error)?.into_owned();
+        let mut content = Vec::new();
+        file.read_to_end(&mut content).map_err(write_error)?;
+        if let Some((_, columns)) = collapsed
+            .iter()
+            .find(|(sheet, _)| name == format!("xl/worksheets/sheet{}.xml", sheet + 1))
+        {
+            let mut xml = String::from_utf8(content).map_err(write_error)?;
+            let mut search = 0;
+            while let Some(found) = xml[search..].find("<col ") {
+                let start = search + found;
+                let end = start + xml[start..].find('>').unwrap_or(0);
+                let element = &xml[start..end];
+                let number = |name: &str| -> Option<u32> {
+                    let at = element.find(&format!(" {name}=\""))? + name.len() + 3;
+                    element[at..].split('"').next()?.parse().ok()
+                };
+                if let (Some(min), Some(max)) = (number("min"), number("max"))
+                    && columns.iter().any(|column| (min..=max).contains(column))
+                    && !element.contains("collapsed=")
+                {
+                    xml.insert_str(start + 5, "collapsed=\"1\" ");
+                }
+                search = end.max(start + 1);
+            }
+            content = xml.into_bytes();
+        }
+        output.start_file(name, options).map_err(write_error)?;
+        output.write_all(&content).map_err(write_error)?;
+    }
+    Ok(output.finish().map_err(write_error)?.into_inner())
 }
 
 fn write_xlsx_sheet(worksheet: &mut XlsxWorksheet, sheet: &Worksheet, default_style: &Style) -> Result<(), ExcelError> {
@@ -361,11 +423,25 @@ fn write_xlsx_sheet(worksheet: &mut XlsxWorksheet, sheet: &Worksheet, default_st
                     .write_number_with_format(row, column, *value, &format)
                     .map_err(write_error)?;
             }
-            Value::String(value) => {
-                worksheet
-                    .write_string_with_format(row, column, value, &format)
-                    .map_err(write_error)?;
-            }
+            Value::String(value) => match sheet.rich_text(coordinate) {
+                Some(runs) if runs.iter().any(|run| !run.text.is_empty()) => {
+                    let formats: Vec<Format> = runs.iter().map(|run| run_format(&style, run)).collect();
+                    let segments: Vec<(&Format, &str)> = runs
+                        .iter()
+                        .zip(&formats)
+                        .filter(|(run, _)| !run.text.is_empty())
+                        .map(|(run, format)| (format, run.text.as_str()))
+                        .collect();
+                    worksheet
+                        .write_rich_string_with_format(row, column, &segments, &format)
+                        .map_err(write_error)?;
+                }
+                _ => {
+                    worksheet
+                        .write_string_with_format(row, column, value, &format)
+                        .map_err(write_error)?;
+                }
+            },
             Value::Array(_) => {
                 worksheet
                     .write_string_with_format(row, column, cell.value.to_text(), &format)
@@ -384,8 +460,52 @@ fn write_xlsx_sheet(worksheet: &mut XlsxWorksheet, sheet: &Worksheet, default_st
         }
     }
 
+    for (reference, link) in sheet.hyperlinks() {
+        let coordinate = Coordinate::parse(reference)?;
+        let style = default_style.merged(&sheet.effective_style(coordinate));
+        let (row, column) = zero(coordinate);
+        let text = sheet.value_at(coordinate).to_text();
+        let text = if text.is_empty() { link.url.clone() } else { text };
+        let url = match link.url.strip_prefix("sheet://") {
+            Some(location) => format!("internal:{location}"),
+            None => link.url.clone(),
+        };
+        let mut url = Url::new(url).set_text(text);
+        if let Some(tooltip) = &link.tooltip {
+            url = url.set_tip(tooltip);
+        }
+        worksheet
+            .write_url_with_format(row, column, url, &format(&style))
+            .map_err(write_error)?;
+    }
+    for (reference, comment) in sheet.comments() {
+        let (row, column) = zero(Coordinate::parse(reference)?);
+        let mut note = Note::new(&comment.text).add_author_prefix(false);
+        if let Some(author) = &comment.author {
+            note = note.set_author(author);
+        }
+        if let Some(width) = comment.width {
+            note = note.set_width(width);
+        }
+        if let Some(height) = comment.height {
+            note = note.set_height(height);
+        }
+        if let Some(color) = comment.fill_color.as_deref().and_then(xlsx_color) {
+            note = note.set_background_color(color);
+        }
+        note = note.set_visible(comment.visible);
+        worksheet.insert_note(row, column, &note).map_err(write_error)?;
+    }
+
     for (column, dimension) in sheet.column_dimensions() {
         let col = (column - 1) as u16;
+        if dimension.hidden {
+            worksheet.set_column_hidden(col).map_err(write_error)?;
+        }
+        if dimension.collapsed && dimension.width.is_none() && !dimension.auto_size && !dimension.hidden {
+            // A `<col>` element to carry the flag.
+            worksheet.set_column_width(col, 8.43).map_err(write_error)?;
+        }
         if let Some(width) = dimension.width {
             worksheet.set_column_width(col, width).map_err(write_error)?;
         } else if dimension.auto_size {
@@ -469,10 +589,26 @@ fn write_xlsx_sheet(worksheet: &mut XlsxWorksheet, sheet: &Worksheet, default_st
         worksheet
             .autofilter(first_row, first_col, last_row, last_col)
             .map_err(write_error)?;
+        for (column, filter) in sheet.column_filters() {
+            if let Some(condition) = filter_condition(filter)? {
+                worksheet
+                    .filter_column((column - 1) as u16, &condition)
+                    .map_err(write_error)?;
+            }
+        }
     }
     for drawing in sheet.drawings() {
-        let mut image = Image::new(&drawing.path).map_err(write_error)?;
-        if let Some(height) = drawing.height {
+        let mut image = match &drawing.content {
+            Some(content) => Image::new_from_buffer(content).map_err(write_error)?,
+            None => Image::new(&drawing.path).map_err(write_error)?,
+        };
+        if let Some(width) = drawing.width {
+            let original = image.width();
+            if original > 0.0 {
+                let scale = f64::from(width) / original;
+                image = image.set_scale_height(scale).set_scale_width(scale);
+            }
+        } else if let Some(height) = drawing.height {
             let original = image.height();
             if original > 0.0 {
                 let scale = f64::from(height) / original;
@@ -488,6 +624,69 @@ fn write_xlsx_sheet(worksheet: &mut XlsxWorksheet, sheet: &Worksheet, default_st
             .map_err(write_error)?;
     }
     Ok(())
+}
+
+/// One rich text run's format: the cell's style with the run's font on top.
+fn run_format(cell: &Style, run: &crate::spreadsheet::TextRun) -> Format {
+    let mut format = format(&cell.merged(&run.style));
+    if run.superscript {
+        format = format.set_font_script(rust_xlsxwriter::FormatScript::Superscript);
+    } else if run.subscript {
+        format = format.set_font_script(rust_xlsxwriter::FormatScript::Subscript);
+    }
+    format
+}
+
+/// A column's auto filter: PhpSpreadsheet's `filters` (a list of values, `equal` rules) and
+/// `customFilters` (comparisons, joined with `or` as `FilterColumn` does by default).
+fn filter_condition(filter: &crate::spreadsheet::ColumnFilter) -> Result<Option<FilterCondition>, ExcelError> {
+    if filter.rules.is_empty() {
+        return Ok(None);
+    }
+    let mut condition = FilterCondition::new();
+    match filter.filter_type.as_str() {
+        "filters" => {
+            for (_, value) in &filter.rules {
+                condition = if value.is_empty() {
+                    condition.add_list_blanks_filter()
+                } else {
+                    condition.add_list_filter(value.as_str())
+                };
+            }
+        }
+        "customFilters" => {
+            for (operator, value) in &filter.rules {
+                let criteria = match operator.as_str() {
+                    "equal" => FilterCriteria::EqualTo,
+                    "notEqual" => FilterCriteria::NotEqualTo,
+                    "greaterThan" => FilterCriteria::GreaterThan,
+                    "greaterThanOrEqual" => FilterCriteria::GreaterThanOrEqualTo,
+                    "lessThan" => FilterCriteria::LessThan,
+                    "lessThanOrEqual" => FilterCriteria::LessThanOrEqualTo,
+                    other => {
+                        return Err(ExcelError::UnsupportedType(
+                            format!("the filter rule {other}"),
+                            "writing",
+                        ));
+                    }
+                };
+                condition = match value.parse::<f64>() {
+                    Ok(number) => condition.add_custom_filter(criteria, number),
+                    Err(_) => condition.add_custom_filter(criteria, value.as_str()),
+                };
+            }
+            if filter.rules.len() > 1 {
+                condition = condition.add_custom_boolean_or();
+            }
+        }
+        other => {
+            return Err(ExcelError::UnsupportedType(
+                format!("the {other} auto filter"),
+                "writing",
+            ));
+        }
+    }
+    Ok(Some(condition))
 }
 
 // ---------------------------------------------------------------------------------------------

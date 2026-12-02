@@ -224,6 +224,23 @@ pub trait WithCustomStartCell {
     fn start_cell(&self) -> String;
 }
 
+/// `WithColumns`: the sheet as typed columns, for exports and imports. See
+/// [`columns`](crate::columns).
+///
+/// Cannot be combined with `WithHeadings` or `WithMapping` (export), or with `WithMappedCells`,
+/// `WithColumnLimit` or `WithGroupedHeadingRow` (import). Column formats and widths are applied
+/// before `WithColumnFormatting`, `WithColumnWidths` and `WithStyles`, so those still win where
+/// they overlap.
+pub trait WithColumns {
+    /// The columns.
+    fn columns(&self) -> Vec<crate::columns::Column>;
+}
+
+/// `WithFormatData`: imported values as the cells show them, with their number formats, such as
+/// `05/03/2024` for a date cell. Number formats are read from XLSX files; XLS, ODS and CSV values
+/// use `General`.
+pub trait WithFormatData {}
+
 /// `WithStrictNullComparison`: `null` values are written as empty cells instead of being skipped.
 pub trait WithStrictNullComparison {}
 

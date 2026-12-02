@@ -79,6 +79,9 @@ pub struct ImportConcerns<'a> {
     pub should_queue: Option<&'a (dyn ShouldQueue + Sync)>,
     pub should_batch: bool,
     pub without_chain: Option<&'a (dyn ShouldQueueWithoutChain + Sync)>,
+    pub columns: Option<&'a (dyn crate::concerns::WithColumns + Sync)>,
+    pub format_data: bool,
+    pub strict_null_comparison: bool,
 }
 
 impl ImportConcerns<'_> {
@@ -244,6 +247,30 @@ pub fn slug(value: &str) -> String {
     out.trim_matches('_').to_owned()
 }
 
+/// Whether reading needs rich text, links, images or number formats: the import, or one of its
+/// sheets, formats data or has a column that needs them (`requiresStyleInformation()`).
+pub(crate) fn requires_style_information(import: &dyn Import) -> bool {
+    let concerns = import.__concerns();
+    if concerns.format_data
+        || concerns
+            .columns
+            .is_some_and(|columns| crate::columns::requires_style_information(&columns.columns()))
+        || concerns
+            .columns
+            .is_some_and(|columns| columns.columns().iter().any(|column| column.formatted_by_default()))
+    {
+        return true;
+    }
+    match concerns.multiple_sheets {
+        Some(multiple) => multiple
+            .sheets()
+            .imports()
+            .iter()
+            .any(|(_, sheet)| requires_style_information(sheet.as_ref())),
+        None => false,
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Reading a sheet
 // ---------------------------------------------------------------------------------------------
@@ -264,6 +291,8 @@ struct RowReader {
     grouped: Vec<bool>,
     end_column: Option<u32>,
     calculate: bool,
+    format_data: bool,
+    columns: Option<crate::columns::ColumnCollection>,
 }
 
 impl SheetImport<'_> {
@@ -278,7 +307,15 @@ impl SheetImport<'_> {
     }
 
     fn cell(&self, coordinate: Coordinate, calculate: bool) -> Value {
-        let value = self.sheet.value(coordinate, calculate);
+        self.cell_formatted(coordinate, calculate, false)
+    }
+
+    fn cell_formatted(&self, coordinate: Coordinate, calculate: bool, format_data: bool) -> Value {
+        let value = if format_data {
+            self.sheet.formatted(coordinate, calculate, None)
+        } else {
+            self.sheet.value(coordinate, calculate)
+        };
         self.middleware
             .iter()
             .fold(value, |value, middleware| middleware.call(value))
@@ -302,20 +339,50 @@ impl SheetImport<'_> {
                 grouped[index] = headings.iter().filter(|other| *other == heading).count() > 1;
             }
         }
+        let columns = match concerns.columns {
+            Some(with_columns) => {
+                if concerns.mapped_cells.is_some() {
+                    return Err(ExcelError::ColumnsAndMappedCells.into());
+                }
+                if concerns.column_limit.is_some() {
+                    return Err(ExcelError::ColumnsAndColumnLimit.into());
+                }
+                if concerns.grouped_heading_row {
+                    return Err(ExcelError::ColumnsAndGroupedHeadingRow.into());
+                }
+                let heading_row: Option<Vec<String>> = concerns
+                    .heading_row
+                    .is_some()
+                    .then(|| headings.iter().map(ToString::to_string).collect());
+                Some(crate::columns::ColumnCollection::make(
+                    with_columns.columns(),
+                    heading_row.as_deref(),
+                    0,
+                    concerns.format_data,
+                    concerns.strict_null_comparison,
+                )?)
+            }
+            None => None,
+        };
         Ok(RowReader {
             headings,
             grouped,
             end_column,
             calculate,
+            format_data: concerns.format_data,
+            columns,
         })
     }
 
     /// `Row::toArray()`: the row's values under their headings or positions.
     fn row(&self, reader: &RowReader, number: u32) -> Row {
+        if let Some(columns) = &reader.columns {
+            return columns.read_row(self.sheet, number);
+        }
         let last = reader.end_column.unwrap_or_else(|| self.sheet.highest_column());
         let mut row = Row::new();
         for column in 1..=last {
-            let value = self.cell(Coordinate::new(column, number), reader.calculate);
+            let value = self.cell_formatted(Coordinate::new(column, number), reader.calculate, reader.format_data);
             let index = (column - 1) as usize;
             match reader.headings.get(index) {
                 Some(heading) if reader.grouped[index] => match row.get(heading.clone()).cloned() {

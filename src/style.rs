@@ -358,6 +358,8 @@ pub(crate) fn rgb(color: &str) -> Option<u32> {
 
 /// Number format codes: the `NumberFormat::FORMAT_*` constants of PhpSpreadsheet.
 pub mod number_format {
+    pub use crate::number_formatter::format_value;
+
     /// `NumberFormat::FORMAT_GENERAL`.
     pub const FORMAT_GENERAL: &str = "General";
     /// `NumberFormat::FORMAT_TEXT`.

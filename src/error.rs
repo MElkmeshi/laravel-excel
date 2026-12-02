@@ -46,6 +46,41 @@ pub enum ExcelError {
     /// `UnreadableFileException`.
     #[error("{0}")]
     UnreadableFile(String),
+    /// `ColumnCollisionException::atLetter()`.
+    #[error(
+        "Multiple columns were placed on column {0}. Give each column its own letter, or combine them with Column::multiple()."
+    )]
+    ColumnCollision(String),
+    /// `ConcernConflictException::columnsAndHeadings()`.
+    #[error(
+        "Cannot use WithColumns and WithHeadings on the same sheet. The columns already define the heading row; use the column title instead: Text::make(\"Full Name\")."
+    )]
+    ColumnsAndHeadings,
+    /// `ConcernConflictException::columnsAndMapping()`.
+    #[error(
+        "Cannot use WithColumns and WithMapping on the same export. The columns already map each value; pass a callback instead: Text::make(\"Name\").value(|row| ...)."
+    )]
+    ColumnsAndMapping,
+    /// `ConcernConflictException::columnsAndMappedCells()`.
+    #[error(
+        "Cannot use WithColumns and WithMappedCells on the same sheet. WithMappedCells reads scattered coordinates, while columns read a range of rows."
+    )]
+    ColumnsAndMappedCells,
+    /// `ConcernConflictException::columnsAndColumnLimit()`.
+    #[error(
+        "Cannot use WithColumns and WithColumnLimit on the same sheet. The columns already determine which range is read."
+    )]
+    ColumnsAndColumnLimit,
+    /// `ConcernConflictException::columnsAndGroupedHeadingRow()`.
+    #[error(
+        "Cannot use WithColumns and WithGroupedHeadingRow on the same sheet. Grouping collects several cells under one heading, which a column cannot represent; use Column::multiple() to read several values from a single cell."
+    )]
+    ColumnsAndGroupedHeadingRow,
+    /// `UnsupportedColumnException::multipleOnExport()`.
+    #[error(
+        "Column::multiple() reads several values from a single cell and can only be used on an import. Give each value its own column to export them."
+    )]
+    MultipleColumnsOnExport,
     /// The `InvalidArgumentException` a queued import without `WithChunkReading` throws.
     #[error("ShouldQueue is only supported in combination with WithChunkReading.")]
     QueueWithoutChunkReading,
