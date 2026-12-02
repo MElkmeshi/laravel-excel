@@ -1,10 +1,10 @@
 [package]
 name = "laravel-excel"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-description = "Excel, CSV and ODS exports and imports for Laravel Rust: a port of Laravel Excel (maatwebsite/excel)."
+description = "Excel, CSV, ODS, HTML and PDF exports and imports with typed columns for Laravel Rust: a port of Laravel Excel (maatwebsite/excel)."
 repository = "https://github.com/rivervo/laravel-excel"
 readme = "README.md"
 keywords = ["laravel", "excel", "xlsx", "csv", "spreadsheet"]

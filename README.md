@@ -35,6 +35,14 @@ The crate needs a database driver. Applications usually enable one on `laravel-r
 - [`calamine`](https://crates.io/crates/calamine) reads XLSX, XLS and ODS. It's the standard pure-Rust reader, fast, and gives both the stored values and the formulas.
 - [`csv`](https://crates.io/crates/csv) reads CSV, and [`encoding_rs`](https://crates.io/crates/encoding_rs) handles input and output encodings. This crate writes CSV itself, so the output matches PhpSpreadsheet's CSV writer.
 - [`spreadsheet-ods`](https://crates.io/crates/spreadsheet-ods) writes ODS.
+- [`quick-xml`](https://crates.io/crates/quick-xml) and [`zip`](https://crates.io/crates/zip) read what `calamine` doesn't: an XLSX file's styles, number formats, rich text, links and images, and the SpreadsheetML 2003 and Gnumeric formats ([`flate2`](https://crates.io/crates/flate2) unzips Gnumeric files).
+- With the `pdf` feature, [`laravel-pdf`](https://crates.io/crates/laravel-pdf) renders PDF from the HTML writer's output, as Laravel Excel renders it with dompdf, mPDF or TCPDF.
+
+### Features
+
+- `pdf`: write PDF (`Type::Dompdf`, `Type::Mpdf`, `Type::Tcpdf`).
+- `scout`: `FromScout`, exports from a `laravel::search` query (the framework's Scout).
+- `sqlite`, `postgres`, `mysql`: a database driver, when the application doesn't enable one.
 
 ## Exports
 
@@ -85,13 +93,42 @@ Every listed concern must be implemented, including marker concerns such as `Sho
 
 Rows are anything that implements `Serialize`. A struct or model becomes one row of its fields (like `attributesToArray()`). A tuple, array or `Vec` of values becomes one row. A list of lists becomes several rows.
 
-**Sources:** `FromCollection` (async), `FromArray`, `FromIterator`, `FromGenerator` (a `Stream`), `FromQuery` (read in chunks), and `FromView` (an HTML table rendered from a view).
+**Sources:** `FromCollection` (async), `FromArray`, `FromIterator`, `FromGenerator` (a `Stream`), `FromQuery` (read in chunks), `FromScout` (a search, page by page; `scout` feature), and `FromView` (an HTML table rendered from a view).
 
-**Concerns:** `WithHeadings`, `WithMapping`, `WithColumnFormatting` (see `laravel_excel::number_format`), `ShouldAutoSize`, `WithTitle`, `WithMultipleSheets` (returns `Sheets`), `WithStyles` (`Style` builder), `WithEvents`, `WithCustomStartCell`, `WithStrictNullComparison`, `WithProperties`, `WithColumnWidths`, `WithFreezePane`, `WithTabColor`, `WithSheetProtection`, `WithPageBreaks`, `WithPrintArea`, `WithDrawings`, `WithDefaultStyles`, `WithBackgroundColor`, `WithCustomValueBinder`, `WithCustomCsvSettings`, `WithCustomChunkSize`, `WithCustomQuerySize`, `ShouldQueue`, `ShouldBatch`.
+**Concerns:** `WithColumns` (below), `WithHeadings`, `WithMapping`, `WithColumnFormatting` (see `laravel_excel::number_format`), `ShouldAutoSize`, `WithTitle`, `WithMultipleSheets` (returns `Sheets`), `WithConditionalSheets`, `WithStyles` (`Style` builder), `WithEvents`, `WithCustomStartCell`, `WithStrictNullComparison`, `WithProperties`, `WithColumnWidths`, `WithFreezePane`, `WithTabColor`, `WithSheetProtection`, `WithPageBreaks`, `WithPrintArea`, `WithDrawings`, `WithCharts` (`Chart` builder), `WithExportTemplate`, `WithDefaultStyles`, `WithBackgroundColor`, `WithCustomValueBinder` (with `DefaultValueBinder`, `StringValueBinder` or `AdvancedValueBinder`), `WithCustomCsvSettings`, `WithCustomChunkSize`, `WithCustomQuerySize`, `ShouldQueue`, `ShouldBatch`.
+
+### Typed columns
+
+`WithColumns` describes a sheet as typed columns instead of raw rows. Each column knows its data type, number format, styling and casting, both ways:
+
+```rust
+use laravel_excel::columns::{Boolean, Column, Date, Hyperlink, Image, Number, Price, Text};
+
+impl WithColumns for UsersExport {
+    fn columns(&self) -> Vec<Column> {
+        vec![
+            Number::make("ID").attribute("id"),
+            Text::make("Full Name").attribute("name").bold().auto_size(),
+            Price::make("Balance").in_euros(),
+            Date::make("Signed Up").attribute("created_at").at("E"),
+            Boolean::make("Active").auto_filter(),
+            Hyperlink::make("Site").tooltip("Open"),
+            Image::make("Avatar").attribute("avatar_path").disk("public").height(40.0),
+            Text::make("Initials").value(|row| Value::from(row["name"].to_text().chars().take(1).collect::<String>())),
+        ]
+    }
+}
+```
+
+Types: `Column` (untyped, through the value binder), `Text`, `Number` (`with_decimals`), `Decimal`, `Price` (`currency`, `in_euros`, `in_dollars`), `Percentage` (`from_whole_numbers`), `Date`, `DateTime`, `Time`, `Boolean`, `Formula` (`calculated` on import), `Hyperlink` (`url`, `tooltip`, `url_using`; `read_url`/`read_tooltip` on import), `RichText` (HTML in, HTML out), `Image` (`disk`, `height`, `width`), `Enum` (`of::<T>()`), `EmptyCell`, and `Column::multiple([...])` to read several values from one cell.
+
+Every column has `attribute` (dotted paths work), `value` (computed on export), `read_using` (changes the read value), `key`, `at` (a letter, or a heading with `WithHeadingRow`), `format`, `formatted`, `nullable`, `style`/`bold`/`italic`/`font`/`text_size`, `with_cell_styling`, `width`, `auto_size`, `hide`, `collapse`, `comment`/`comment_using`/`comment_callback`, `auto_filter`/`auto_filter_with`, `data_type` and `writing`.
+
+The titles become the heading row; `WithCustomStartCell` moves positional columns, not lettered ones. On import, `WithHeadingRow` matches columns by heading, and columns without a match are read as `null`. `WithColumns` can't be combined with `WithHeadings` or `WithMapping` (export), or with `WithMappedCells`, `WithColumnLimit` or `WithGroupedHeadingRow` (import).
 
 **Queued exports:** list `ShouldQueue` (so `store()` queues the export) or `Queueable` (so only `queue()` does). The export must derive `Serialize` and `Deserialize`. The jobs run in order: open, append (one job per `FromQuery` chunk), close and store. Between jobs, the workbook is kept as a temporary file in `excel.temporary_files`.
 
-**Formats:** XLSX, CSV, TSV and ODS are written. XLSX, XLS, ODS, CSV and TSV are read.
+**Formats:** XLSX, CSV, TSV, ODS, HTML and PDF (`pdf` feature) are written. XLSX, XLS, ODS, CSV, TSV, SLK, XML (SpreadsheetML 2003), Gnumeric and HTML are read, as PhpSpreadsheet reads them.
 
 ## Imports
 
@@ -125,7 +162,7 @@ A `Row` holds values under headings or positions (`row["email"]`, `row[0]`), kno
 
 **Destinations:** `ToModel` (without batch inserts, each row is created with hooks and events; with batch inserts, rows are inserted in bulk), `ToCollection`, `ToArray` and `OnEachRow`.
 
-**Concerns:** `WithHeadingRow` (with `HeadingRowFormatter`: `slug`, `none`, or your own via `extend`), `WithGroupedHeadingRow`, `WithStartRow`, `WithLimit`, `WithColumnLimit`, `WithMappedCells`, `WithMapping`, `WithBatchInserts`, `WithChunkReading`, `WithUpserts`, `WithUpsertColumns`, `WithValidation` (framework `Rules`; failures stop the import with a `ValidationException` that answers `422`), `SkipsOnFailure` (keep failures with `Failures`), `SkipsOnError` (keep errors with `Errors`), `SkipsEmptyRows` (with `is_empty_when`), `SkipsUnknownSheets`, `WithMultipleSheets`, `WithCalculatedFormulas`, `WithCustomCsvSettings`, `WithCustomValueBinder`, `WithEvents`, `ShouldQueue` (needs `WithChunkReading`), `ShouldBatch`, `ShouldQueueWithoutChain`, `RemembersRowNumber`, `RemembersChunkOffset`.
+**Concerns:** `WithHeadingRow` (with `HeadingRowFormatter`: `slug`, `none`, or your own via `extend`), `WithGroupedHeadingRow`, `WithStartRow`, `WithLimit`, `WithColumnLimit`, `WithMappedCells`, `WithMapping`, `WithBatchInserts`, `WithChunkReading`, `WithUpserts`, `WithUpsertColumns`, `WithValidation` (framework `Rules`, `custom_validation_attributes`; failures stop the import with a `ValidationException` that answers `422`), `SkipsOnFailure` (keep failures with `Failures`), `SkipsOnError` (keep errors with `Errors`), `SkipsEmptyRows` (with `is_empty_when`), `SkipsUnknownSheets`, `WithMultipleSheets`, `WithCalculatedFormulas`, `WithFormatData` (values as the cells show them), `WithColumns`, `WithReadFilter`, `WithSkipDuplicates`, `WithStrictNullComparison`, `WithConditionalSheets`, `WithProgressBar`, `HasReferencesToOtherSheets`, `WithCustomCsvSettings`, `WithCustomValueBinder`, `WithEvents`, `ShouldQueue` (needs `WithChunkReading`), `ShouldBatch`, `ShouldQueueWithoutChain`, `RemembersRowNumber`, `RemembersChunkOffset`.
 
 `HeadingRowImport::new(1).to_array(Some("users.xlsx".into()))` reads the headings. The cell middleware `trim_cell_value()` and `convert_empty_cell_values_to_null()` live in `ExcelConfig::imports.cell_middleware`. An import runs in a database transaction (`excel.transactions`).
 
@@ -168,16 +205,15 @@ excel.match_by_regex();
 - The ODS writer keeps values, formulas (converted to OpenFormula), bold/italic/colors and column widths. Other styles are XLSX only.
 - XLSX properties: there is no `lastModifiedBy` in rust_xlsxwriter, so it isn't written. `description` is written as the comment.
 - `Excel::fake()` is async and returns a handle. Callback assertions need the export or import to be `Clone`. `assertQueuedWithChain` isn't ported; use the framework's `queue::fake()`.
-- The config keys `cache.*`, `imports.read_only` and `csv.test_auto_detect` have no effect: there is no PhpSpreadsheet cell cache, and the readers never read styles.
-
-## Not yet ported (planned for 0.2)
-
-- `WithColumns` and the typed columns (`Text`, `Number`, `Decimal`, `Price`, `Date`, `Boolean`, `Formula`, `RichText`, `Hyperlink`, `Image`, ...), the 4.0 headline feature.
-- `FromScout`, `WithCharts`, `WithExportTemplate`, `WithReadFilter`, `WithFormatData`, `WithProgressBar`, `WithSkipDuplicates` (the framework has no model-level insert-or-ignore), `PersistRelations`, `HasReferencesToOtherSheets`, `WithConditionalSheets` as a trait (use `Sheets::only`).
-- Custom sheet source handlers (`excel.exports.source_handlers`), `AdvancedValueBinder`, disk options for `store`, macros.
-- Writers: HTML, PDF, XLS, SLK, XML and Gnumeric. Readers: SLK, XML, Gnumeric and HTML.
-- `customValidationMessages`/`customValidationAttributes`/`withValidator` as separate methods: put labels and messages on `Rules` instead.
-- Most of the PHP test suite: the core concerns are covered by 40+ integration tests.
+- The config keys `cache.*`, `imports.read_only` and `csv.test_auto_detect` have no effect: there is no PhpSpreadsheet cell cache. Styles, number formats, rich text, links and images are read from XLSX files when a concern needs them (`WithFormatData`, a formatted, rich text, image or link column, `WithExportTemplate`), as PhpSpreadsheet leaves read-only mode for them. From XLS and ODS files only values and formulas are read (calamine's limit), so formatted values use `General` there.
+- Typed columns: a `Date` column reads back as `Y-m-d H:i:s` text, not a Carbon object (a `Value` holds no dates). An `Image` column reads back the image's file name, and the image itself as an `ImageContent` with `row.image("key")`. An `Enum` column writes the value as serde serializes the enum, so there is no `byName()`; `of::<T>()` reads back `null` for values `T` can't deserialize from, as `tryFrom()` does. An `Image` column's files are read from their disk after the rows are written, because writing rows isn't async.
+- `customValidationMessages()` and `withValidator()`: the framework's `Rules` take messages per rule when they're built (`Rule::required().message(..)`) and can't be changed afterwards, so put the messages on the rules; there is no validator object to pass. `custom_validation_attributes()` works as in PHP.
+- `WithSkipDuplicates` inserts rows one by one and skips unique violations; the published framework has no model-level `insertOrIgnore`, and other constraint errors aren't skipped.
+- `WithProgressBar` calls `progress_start`, `progress_advance` and `progress_finish` on the import instead of a console `OutputStyle`; forward them to a console progress bar.
+- `WithConditionalSheets` keeps the selection in your struct (`selected_sheets()`), since a Rust trait has no `onlySheets()` state.
+- Not portable: `PersistRelations` (`ToModel` returns rows to create, not models with loaded relations to cascade-save), the XLS writer (there is no Rust writer for the binary BIFF format), disk options for `store` (the framework's `put` takes none), `excel.exports.source_handlers` (sources are dispatched at compile time by `export!`; a custom source implements one of the `From*` traits), `MapsCsvSettings` (use `WithCustomCsvSettings` and `CsvImportSettings`/`CsvExportSettings`), and macros (use extension traits).
+- The `Collapse` flag of a column is added to the XLSX file after `rust_xlsxwriter` writes it, which only writes the flag next to an outline group.
+- Gnumeric files are only read, and the HTML writer writes the first sheet, as PhpSpreadsheet's do.
 
 ## License
 
