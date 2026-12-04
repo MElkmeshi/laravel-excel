@@ -26,7 +26,7 @@ pdf = ["dep:laravel-pdf"]
 scout = ["laravel-rust/search"]
 
 [dependencies]
-laravel-rust = { version = "0.1.4", default-features = false, features = ["database"] }
+laravel-rust = { version = ">=0.1.4, <1", default-features = false, features = ["database"] }
 calamine = "0.39"
 csv = "1.4"
 encoding_rs = "0.8"
@@ -46,7 +46,7 @@ laravel-pdf = { version = "0.2", optional = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-laravel-rust = { version = "0.1.4", default-features = false, features = ["database", "database-sqlite", "minijinja"] }
+laravel-rust = { version = ">=0.2, <1", default-features = false, features = ["database", "database-sqlite", "minijinja"] }
 
 [package.metadata.docs.rs]
 features = ["sqlite"]

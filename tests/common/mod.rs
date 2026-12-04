@@ -7,6 +7,8 @@ use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel_excel::ExcelServiceProvider;
 
+laravel::db::migrations!(pub(crate) fn test_migrations = "tests/database/migrations");
+
 #[model]
 pub struct User {
     pub id: i64,
@@ -28,7 +30,7 @@ pub fn configure_with(provider: ExcelServiceProvider) -> ApplicationBuilder {
         .with_providers(|providers| {
             providers.add(provider);
         })
-        .with_migrations(laravel::db::migrations!("tests/database/migrations"))
+        .with_migrations(test_migrations())
         .with_views(|views, _| {
             views.namespace("tests", laravel::embed!("tests/views"));
         })
